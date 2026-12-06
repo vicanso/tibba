@@ -15,7 +15,7 @@
 //! 精简版用户认证与会话管理路由。
 
 use super::login_guard;
-use crate::models::user::{ROLE_SUPER_ADMIN, User, UserModel, UserUpdateParams};
+use crate::models::user::{ROLE_ADMIN, ROLE_SUPER_ADMIN, User, UserModel, UserUpdateParams};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
@@ -85,10 +85,12 @@ fn ensure_enabled(user: &User) -> Result<()> {
     }
 }
 
-/// 根据用户持有的角色派生会话权限码集合（`su` 授予通配符 `*`）。
+/// 根据用户持有的角色派生会话权限码集合（`su` 授予 `*`，`admin` 授予 `app:*`）。
 fn permissions_for_roles(roles: &[String]) -> Vec<String> {
     if roles.iter().any(|r| r == ROLE_SUPER_ADMIN) {
         vec!["*".to_string()]
+    } else if roles.iter().any(|r| r == ROLE_ADMIN) {
+        vec!["app:*".to_string()]
     } else {
         Vec::new()
     }

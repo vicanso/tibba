@@ -60,8 +60,11 @@ tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 # env-filter：让 RUST_LOG 支持 `tibba:cache=debug` 这类按 target 过滤的指令。
 tracing-subscriber = { workspace = true }
+base64 = { workspace = true }
+getrandom = { workspace = true }
 utoipa = { workspace = true }
 validator = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
@@ -73,6 +76,7 @@ tibba-middleware = { workspace = true }
 tibba-runtime = { workspace = true }
 tower = { workspace = true, features = ["util"] }
 http = { workspace = true }
+tibba-request = { workspace = true }
 
 [profile.release]
 codegen-units = 1
@@ -182,6 +186,7 @@ tibba-crypto = { path = "./tibba-crypto" }
 tibba-error = { path = "./tibba-error" }
 tibba-middleware = { path = "./tibba-middleware" }
 tibba-model = { path = "./tibba-model" }
+tibba-request = { path = "./tibba-request" }
 tibba-runtime = { path = "./tibba-runtime" }
 tibba-util = { path = "./tibba-util", default-features = false }
 time = { version = "0.3.55", features = ["serde", "formatting"] }

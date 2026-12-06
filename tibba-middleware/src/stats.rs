@@ -100,6 +100,8 @@ pub async fn stats(
     let trace_id = ctx.as_deref().map_or("", |c| c.trace_id.as_str());
     let account = ctx.as_deref().map(|c| c.get_account());
     let account_str = account.as_deref().map_or("", String::as_str);
+    let app_id = ctx.as_deref().map(|c| c.get_app_id());
+    let app_id_str = app_id.as_deref().map_or("", String::as_str);
     let elapsed = ctx.as_deref().map_or(0, |c| c.elapsed_ms());
 
     // 累计请求数，按桶记录以保持标签低基数
@@ -122,6 +124,7 @@ pub async fn stats(
         device_id,                               // Device identification
         trace_id,                                // Request trace ID
         account = account_str,                   // Account ID
+        app_id = app_id_str,                     // App credential ID
         ip = %ip,                                // Client IP
         processing = state.get_processing(),     // Current processing count
         x_forwarded_for,                         // Forwarded IP chain

@@ -27,6 +27,8 @@ pub struct Context {
     start_time: Instant,
     /// 当前登录账号，无锁原子更新
     account: ArcSwap<String>,
+    /// 当前调用应用 ID（应用签名认证时填充），无锁原子更新
+    app_id: ArcSwap<String>,
 }
 
 impl Context {
@@ -38,6 +40,7 @@ impl Context {
             trace_id: trace_id.into(),
             start_time: Instant::now(),
             account: ArcSwap::new(Arc::new(String::new())),
+            app_id: ArcSwap::new(Arc::new(String::new())),
         }
     }
 
@@ -66,6 +69,17 @@ impl Context {
     /// 设置当前上下文的登录账号，无锁原子写入。
     pub fn set_account(&self, account: impl Into<String>) {
         self.account.store(Arc::new(account.into()));
+    }
+
+    /// 返回当前上下文关联的应用 ID。
+    #[must_use]
+    pub fn get_app_id(&self) -> Arc<String> {
+        self.app_id.load_full()
+    }
+
+    /// 设置当前上下文的应用 ID，无锁原子写入。
+    pub fn set_app_id(&self, app_id: impl Into<String>) {
+        self.app_id.store(Arc::new(app_id.into()));
     }
 }
 

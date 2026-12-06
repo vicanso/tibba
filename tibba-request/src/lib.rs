@@ -20,6 +20,7 @@ use tibba_error::Error as BaseError;
 pub(crate) const LOG_TARGET: &str = "tibba:request";
 
 mod request;
+mod signer;
 #[cfg(feature = "stream")]
 mod sse;
 
@@ -179,6 +180,7 @@ impl From<Error> for BaseError {
 }
 
 pub use request::*;
+pub use signer::*;
 #[cfg(feature = "stream")]
 pub use sse::*;
 

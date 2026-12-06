@@ -17,6 +17,7 @@
 use crate::app_ctx::AppCtx;
 use crate::config::must_get_basic_config;
 use crate::metrics::metrics_handler;
+use crate::routers::app::{AppRouterParams, new_app_router};
 use crate::routers::common::{CommonRouterParams, ReadinessCheck, new_common_router};
 use crate::routers::user::{UserRouterParams, new_user_router};
 use axum::Router;
@@ -50,6 +51,7 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
     });
 
     let common_router = new_common_router(CommonRouterParams::new(state).with_readiness(readiness));
+    let app_router = new_app_router(AppRouterParams::new(params.secret, pool, cache));
     let user_router = new_user_router(UserRouterParams::new(params.secret, pool, cache));
 
     // API 路由挂在可配置的 prefix 下（如 /api）
@@ -57,6 +59,7 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
         .route("/metrics", get(metrics_handler))
         // 前端启动时调用一次拿 CSRF token，后续状态变更请求把 token 放进 X-CSRF-Token header
         .route("/csrf/token", get(csrf_token))
+        .nest("/apps", app_router)
         .nest("/users", user_router)
         .merge(common_router);
 

@@ -3377,6 +3377,8 @@ version = "0.3.0"
 dependencies = [
  "axum",
  "axum-extra",
+ "base64 0.23.1",
+ "getrandom 0.4.3",
  "glob",
  "http",
  "http-body-util",
@@ -3401,6 +3403,7 @@ dependencies = [
  "tibba-error",
  "tibba-middleware",
  "tibba-model",
+ "tibba-request",
  "tibba-runtime",
  "tibba-util",
  "time",
@@ -3412,6 +3415,7 @@ dependencies = [
  "tracing-subscriber",
  "utoipa",
  "validator",
+ "zeroize",
 ]
 
 [[package]]
@@ -3527,6 +3531,7 @@ dependencies = [
  "subtle",
  "tibba-auth",
  "tibba-cache",
+ "tibba-config",
  "tibba-error",
  "tibba-runtime",
  "tibba-util",
@@ -3536,6 +3541,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "urlencoding",
+ "zeroize",
 ]
 
 [[package]]
@@ -3582,6 +3588,7 @@ dependencies = [
  "tracing",
  "tracing-opentelemetry",
  "url",
+ "zeroize",
 ]
 
 [[package]]

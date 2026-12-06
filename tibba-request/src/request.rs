@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{BuildSnafu, Error, LOG_TARGET, RequestSnafu, SerdeSnafu, UriSnafu};
+use super::{AppSigner, BuildSnafu, Error, LOG_TARGET, RequestSnafu, SerdeSnafu, UriSnafu};
 use bytes::{Bytes, BytesMut};
 use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, LOCATION, RETRY_AFTER};
@@ -734,6 +734,14 @@ impl ClientBuilder {
             .get_or_insert_with(Vec::new)
             .push(interceptor);
         self
+    }
+
+    /// 配置应用凭证 query HMAC 签名拦截器，在请求发送前自动追加 `app_id`、`app_ts`、`app_sign`。
+    #[must_use]
+    pub fn with_app_signer(self, app_id: impl Into<String>, app_secret: impl Into<String>) -> Self {
+        let service = self.config.service.clone();
+        let signer = AppSigner::new(app_id, app_secret).with_service(service);
+        self.with_interceptor(Box::new(signer))
     }
 
     /// 设置整体请求超时时间（含建连和传输）。

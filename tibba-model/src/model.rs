@@ -20,9 +20,19 @@ use std::collections::HashMap;
 
 type Result<T> = std::result::Result<T, Error>;
 
+fn default_page() -> u64 {
+    1
+}
+
+fn default_limit() -> u64 {
+    20
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct ModelListParams {
+    #[serde(default = "default_page")]
     pub page: u64,
+    #[serde(default = "default_limit")]
     pub limit: u64,
     pub order_by: Option<String>,
     pub keyword: Option<String>,

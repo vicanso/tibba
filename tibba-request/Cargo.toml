@@ -41,6 +41,7 @@ tracing = { workspace = true }
 opentelemetry = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 url = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["default"] }

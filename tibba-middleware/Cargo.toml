@@ -40,11 +40,13 @@ tower-http = { workspace = true }
 tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 urlencoding = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
 pretty_assertions = { workspace = true }
 serde_json = { workspace = true }
+tibba-config = { workspace = true }
 
 [lints]
 workspace = true

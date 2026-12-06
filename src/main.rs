@@ -101,10 +101,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
 
     let session_params = Arc::new(config::get_session_params()?);
+    let app_auth =
+        tibba::models::app::build_app_auth_state(ctx.pool, ctx.cache, &basic_config.secret);
     let stack_params = MiddlewareStackParams::new(ctx.state, ctx.cache, session_params)
         .with_cors(cors_cfg)
         .with_timeout(basic_config.timeout)
-        .with_options(mw);
+        .with_options(mw)
+        .with_app_auth(app_auth);
     let app = apply_middleware_stack(app, stack_params);
 
     let state = ctx.state;

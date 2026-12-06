@@ -117,8 +117,10 @@ impl TestApp {
                 .with_ttl(3600)
                 .with_max_renewal(5),
         );
+        let app_auth = tibba::models::app::build_app_auth_state(pool, cache, TEST_SECRET);
         let stack_params = MiddlewareStackParams::new(state, cache, session_params.clone())
-            .with_options(MiddlewareOptions::default().with_otel(false));
+            .with_options(MiddlewareOptions::default().with_otel(false))
+            .with_app_auth(app_auth);
         let router = apply_middleware_stack(router, stack_params);
 
         Self {

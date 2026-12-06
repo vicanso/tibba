@@ -211,6 +211,7 @@ where
     }
 }
 
+mod app_auth;
 mod common;
 mod cors;
 mod csrf;
@@ -227,6 +228,7 @@ mod stats;
 mod trace;
 mod tracker;
 
+pub use app_auth::*;
 pub use common::*;
 pub use cors::*;
 pub use csrf::*;

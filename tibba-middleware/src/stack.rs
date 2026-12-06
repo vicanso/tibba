@@ -15,8 +15,8 @@
 //! 中间件栈装配：统一描述并挂载横切能力，避免应用入口散落重复的 `.layer(...)` 顺序约定。
 
 use crate::{
-    Cors, HttpCache, SecurityHeaders, cors, entry, http_cache, processing_limit, request_id,
-    security_headers, stats, validate_csrf,
+    AppAuthState, Cors, HttpCache, SecurityHeaders, app_auth, cors, entry, http_cache,
+    processing_limit, request_id, security_headers, stats, validate_csrf,
 };
 use axum::BoxError;
 use axum::Router;
@@ -105,6 +105,7 @@ pub struct MiddlewareStackParams {
     pub http_cache: HttpCache,
     pub options: MiddlewareOptions,
     pub post_session_layer: Option<PostSessionHook>,
+    pub app_auth: Option<AppAuthState>,
 }
 
 impl fmt::Debug for MiddlewareStackParams {
@@ -114,6 +115,7 @@ impl fmt::Debug for MiddlewareStackParams {
             .field("body_limit", &self.body_limit)
             .field("options", &self.options)
             .field("has_post_session_layer", &self.post_session_layer.is_some())
+            .field("has_app_auth", &self.app_auth.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -138,6 +140,7 @@ impl MiddlewareStackParams {
             http_cache: HttpCache::default(),
             options: MiddlewareOptions::default(),
             post_session_layer: None,
+            app_auth: None,
         }
     }
 
@@ -189,6 +192,13 @@ impl MiddlewareStackParams {
         });
         self
     }
+
+    /// 配置应用签名认证中间件（`app_auth`），挂载在 `processing_limit` 与 `session` 之间。
+    #[must_use]
+    pub fn with_app_auth(mut self, app_auth: AppAuthState) -> Self {
+        self.app_auth = Some(app_auth);
+        self
+    }
 }
 
 /// 统一处理超时与未捕获的 tower 错误，转换为标准 `tibba_error::Error` JSON 响应。
@@ -227,10 +237,11 @@ pub async fn handle_middleware_error(
 /// 8. `entry`
 /// 9. `stats`
 /// 10. `processing_limit`
-/// 11. `session`
-/// 12. `post_session_layer`（若配置）
-/// 13. `validate_csrf`（`options.csrf == true`）
-/// 14. `http_cache`（`options.http_cache == true`）
+/// 11. `app_auth`（若配置；query 含 `app_id` 时完成应用验签并剥离签名参数）
+/// 12. `session`
+/// 13. `post_session_layer`（若配置）
+/// 14. `validate_csrf`（`options.csrf == true`）
+/// 15. `http_cache`（`options.http_cache == true`）
 pub fn apply_middleware_stack(mut app: Router, params: MiddlewareStackParams) -> Router {
     let mw = params.options;
     if mw.http_cache {
@@ -243,11 +254,14 @@ pub fn apply_middleware_stack(mut app: Router, params: MiddlewareStackParams) ->
         app = hook(app);
     }
 
+    app = app.layer(from_fn_with_state(
+        (params.cache, params.session_params),
+        session_middleware,
+    ));
+    if let Some(app_auth_state) = params.app_auth {
+        app = app.layer(from_fn_with_state(app_auth_state, app_auth));
+    }
     app = app
-        .layer(from_fn_with_state(
-            (params.cache, params.session_params),
-            session_middleware,
-        ))
         .layer(from_fn_with_state(params.state, processing_limit))
         .layer(from_fn_with_state(params.state, stats))
         .layer(from_fn(entry))

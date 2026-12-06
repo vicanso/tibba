@@ -14,4 +14,5 @@
 
 //! 应用层业务数据模型（从通用基础设施 `tibba-model` 剥离，供脚手架按业务自由定制）。
 
+pub mod app;
 pub mod user;

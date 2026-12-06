@@ -219,6 +219,46 @@ pub fn validate_timestamp_hash(ts: i64, value: &str, hash: &str, secret: &str) -
     Ok(())
 }
 
+/// 应用签名认证在 query 中携带的参数名。
+pub const APP_ID_PARAM: &str = "app_id";
+/// 应用签名认证在 query 中携带的时间戳参数名（Unix 秒）。
+pub const APP_TS_PARAM: &str = "app_ts";
+/// 应用签名认证在 query 中携带的 HMAC-SHA256 十六进制签名参数名。
+pub const APP_SIGN_PARAM: &str = "app_sign";
+
+/// 构造应用请求待签名字符串：`"{app_id}\n{app_ts}\n{METHOD}\n{PATH}"`。
+fn build_app_sign_payload(app_id: &str, app_ts: i64, method: &str, path: &str) -> String {
+    format!(
+        "{app_id}\n{app_ts}\n{}\n{path}",
+        method.to_ascii_uppercase()
+    )
+}
+
+/// 计算应用请求的 HMAC-SHA256 小写十六进制签名。
+pub fn sign_app_request(
+    app_secret: &str,
+    app_id: &str,
+    app_ts: i64,
+    method: &str,
+    path: &str,
+) -> Result<String> {
+    let payload = build_app_sign_payload(app_id, app_ts, method, path);
+    hmac_sha256(app_secret.as_bytes(), &[payload.as_bytes()])
+}
+
+/// 常数时间校验应用请求签名（兼容大小写十六进制）。
+pub fn verify_app_request(
+    app_secret: &str,
+    app_id: &str,
+    app_ts: i64,
+    method: &str,
+    path: &str,
+    sign: &str,
+) -> Result<bool> {
+    let payload = build_app_sign_payload(app_id, app_ts, method, path);
+    verify_hmac_sha256(app_secret.as_bytes(), &[payload.as_bytes()], sign)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,5 +391,55 @@ mod tests {
         assert!(!constant_time_eq(b"", b"x"));
         // 空切片相等
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn app_request_sign_and_verify_round_trip() {
+        let secret = "test-app-secret";
+        let sign =
+            sign_app_request(secret, "app_123", 1_765_000_000, "post", "/api/notes").expect("sign");
+        assert_eq!(sign.len(), 64);
+        assert!(
+            verify_app_request(
+                secret,
+                "app_123",
+                1_765_000_000,
+                "POST",
+                "/api/notes",
+                &sign
+            )
+            .expect("verify")
+        );
+        // 方法 / 路径 / 时间戳 / 密钥任一变动均不可通过
+        assert!(
+            !verify_app_request(secret, "app_123", 1_765_000_000, "GET", "/api/notes", &sign)
+                .expect("verify")
+        );
+        assert!(
+            !verify_app_request(secret, "app_123", 1_765_000_000, "POST", "/api/apps", &sign)
+                .expect("verify")
+        );
+        assert!(
+            !verify_app_request(
+                secret,
+                "app_123",
+                1_765_000_001,
+                "POST",
+                "/api/notes",
+                &sign
+            )
+            .expect("verify")
+        );
+        assert!(
+            !verify_app_request(
+                "wrong-secret",
+                "app_123",
+                1_765_000_000,
+                "POST",
+                "/api/notes",
+                &sign
+            )
+            .expect("verify")
+        );
     }
 }
