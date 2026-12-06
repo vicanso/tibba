@@ -19,7 +19,7 @@ lint:
 fmt:
 	cargo fmt --all
 
-# 本地开发运行（支持 make dev features=otel 按需开启特性）
+# 本地开发运行（使用 bacon，RUST_ENV=dev 时自动加载 .env.local，支持 make dev features=otel 按需开启特性）
 dev:
 	bacon run $(if $(features),--features $(features),)
 
@@ -27,7 +27,11 @@ dev:
 dev-full:
 	bacon run --features full
 
-.PHONY: bump publish init lint fmt dev dev-full mermaid release
+# 直接通过 cargo run 启动本地开发服务（默认 RUST_ENV=dev，自动加载 .env.local）
+run:
+	RUST_ENV=$${RUST_ENV:-dev} cargo run $(if $(features),--features $(features),)
+
+.PHONY: bump publish init lint fmt dev dev-full run mermaid release
 
 mermaid:
 	cargo run --bin generate-mermaid

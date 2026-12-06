@@ -68,16 +68,22 @@ docker run -d --name tibba-redis -p 6379:6379 redis:7-alpine
 | `RUST_LOG` | 日志级别，如 `info,tibba:cache=debug` |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 可选 OTLP 追踪端点（需开启 `otel` feature） |
 
-开发配置见 [dev.toml](configs/dev.toml)。
+开发配置见 [dev.toml](configs/dev.toml)。在 `RUST_ENV=dev` 模式下，应用启动时会自动读取仓库根目录被 Git 忽略的 `.env.local`（优先级低于显式导出的进程环境变量，由应用原生解析，URI 含 `&`/`$` 无需担心 shell 截断）：
+
+```bash
+cp .env.example .env.local
+```
 
 ### 4. 运行与检查
 
 ```bash
-# 未设置 RUST_ENV 时按 production 运行（拒绝开发占位 secret、要求 CORS 白名单、不挂 OpenAPI UI）
-RUST_ENV=dev cargo run
-
-# 或（bacon.toml 已配置 RUST_ENV=dev）
+# 使用 Makefile 启动（均使用 RUST_ENV=dev，自动加载 .env.local）
 make dev
+# 或直接 cargo run：
+make run
+
+# 手动运行（未设置 RUST_ENV 时默认按 production 运行，拒绝开发占位 secret、要求 CORS 白名单、不挂 OpenAPI UI）
+RUST_ENV=dev cargo run
 
 # 质量检查
 make fmt

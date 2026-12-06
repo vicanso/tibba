@@ -12,10 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! PostgreSQL 连接池创建、URI 脱敏与探活。
+//!
+//! ## URI 参数（`postgres://user:pass@host:5432/db?k=v`，时长用 humantime，如 `15s` / `60s` / `6h`）
+//! | 参数 | 默认 | 说明 |
+//! |------|------|------|
+//! | `max_connections` | `10` | 连接池最大连接数（2–1000） |
+//! | `min_connections` | `0` | 最小保活连接数（0–1000）；`connect()` 启动期仍会预建 1 条连接 |
+//! | `connect_timeout` | `15s` | 建连与取连接等待上限（映射到 `sqlx` 的 `acquire_timeout`） |
+//! | `idle_timeout` | `60s` | 空闲连接回收超时 |
+//! | `max_lifetime` | `6h` | 连接最大存活时间 |
+//! | `test_before_acquire` | `true` | 取出空闲连接前是否执行健康检测 |
+//! | `slow` | `1s` | 单条 SQL 慢查询 `WARN` 告警阈值；`0s` 表示关闭（兼容别名 `slow_threshold`） |
+//! | `acquire_slow` | `2s` | 取连接（含新建握手）慢告警阈值；`0s` 表示关闭（兼容别名 `acquire_slow_threshold`） |
+//!
+//! 除上述连接池参数外，其余查询参数（如 `sslmode`、`sslrootcert`、`application_name`、
+//! `statement-cache-capacity`、`options` 等）会原样保留并透传给 `sqlx`。
+
+use log::LevelFilter;
 use serde::Deserialize;
 use snafu::{ResultExt, Snafu};
-use sqlx::PgPool;
-use sqlx::postgres::PgPoolOptions;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{ConnectOptions, PgPool};
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -124,6 +142,10 @@ pub struct DatabaseConfig {
     pub max_lifetime: Duration,
     /// 取出连接前是否先执行健康检测
     pub test_before_acquire: bool,
+    /// 单条 SQL 慢查询告警阈值（默认 1s，0 表示关闭）
+    pub slow: Duration,
+    /// 从连接池获取连接的慢告警阈值（默认 2s，0 表示关闭）
+    pub acquire_slow: Duration,
 }
 
 impl fmt::Debug for DatabaseConfig {
@@ -137,6 +159,8 @@ impl fmt::Debug for DatabaseConfig {
             .field("idle_timeout", &self.idle_timeout)
             .field("max_lifetime", &self.max_lifetime)
             .field("test_before_acquire", &self.test_before_acquire)
+            .field("slow", &self.slow)
+            .field("acquire_slow", &self.acquire_slow)
             .finish()
     }
 }
@@ -145,10 +169,16 @@ fn default_max_connections() -> u32 {
     10
 }
 fn default_min_connections() -> u32 {
-    2
+    // `PgPoolOptions::connect` 启动时仍会立即建立 1 条连接（`max(1, min_connections)`）做连通性预检；
+    // 设为 `0` 既避免启动期串行建多条跨地域 TLS/SCRAM 连接拖慢冷启动，又允许 Neon 等
+    // Serverless Postgres 在空闲超过 `idle_timeout` 后缩容到零（常驻高并发实例可通过 `?min_connections=2` 按需开启）。
+    0
 }
 fn default_connect_timeout() -> Duration {
-    Duration::from_secs(3)
+    // 映射到 `sqlx` 的 `acquire_timeout`，覆盖建池首连的完整握手预算：
+    // 跨地域 TCP + TLS 1.3 + 多轮 SCRAM-SHA-256 认证 + Serverless Postgres 冷启动唤醒常需 4–10s，
+    // `3s` 会误判为 `PoolTimedOut`。
+    Duration::from_secs(15)
 }
 fn default_idle_timeout() -> Duration {
     Duration::from_secs(60)
@@ -158,6 +188,12 @@ fn default_max_lifetime() -> Duration {
 }
 fn default_test_before_acquire() -> bool {
     true
+}
+fn default_slow() -> Duration {
+    Duration::from_secs(1)
+}
+fn default_acquire_slow() -> Duration {
+    Duration::from_secs(2)
 }
 
 /// 从 URI 查询字符串反序列化的连接池参数，未设置时使用各自的默认值。
@@ -178,6 +214,16 @@ struct DatabaseQuery {
     pub max_lifetime: Duration,
     #[serde(default = "default_test_before_acquire")]
     pub test_before_acquire: bool,
+    /// 单条 SQL 慢查询 `WARN` 阈值（省略 → 1s；`0s` → 关闭）。
+    #[serde(default = "default_slow")]
+    #[serde(with = "humantime_serde")]
+    #[serde(alias = "slow_threshold")]
+    pub slow: Duration,
+    /// 从连接池取连接慢 `WARN` 阈值（省略 → 2s；`0s` → 关闭）。
+    #[serde(default = "default_acquire_slow")]
+    #[serde(with = "humantime_serde")]
+    #[serde(alias = "acquire_slow_threshold")]
+    pub acquire_slow: Duration,
 }
 
 /// 连接池运行时统计，所有计数器在每次调用 `stat()` 时原子性地读取并重置为 0。
@@ -210,6 +256,10 @@ const POOL_PARAMS: &[&str] = &[
     "idle_timeout",
     "max_lifetime",
     "test_before_acquire",
+    "slow",
+    "slow_threshold",
+    "acquire_slow",
+    "acquire_slow_threshold",
 ];
 
 /// 从 URL 查询串里**只**剥离连接池参数，保留 Postgres 自身的连接参数。
@@ -324,9 +374,21 @@ fn new_database_config(config: &Config) -> Result<DatabaseConfig> {
         idle_timeout: query.idle_timeout,
         max_lifetime: query.max_lifetime,
         test_before_acquire: query.test_before_acquire,
+        slow: query.slow,
+        acquire_slow: query.acquire_slow,
     };
     database_config.validate().context(ValidateSnafu)?;
     Ok(database_config)
+}
+
+/// 从 `DatabaseConfig` 构造 `PgConnectOptions`，应用单条 SQL 慢查询阈值；`slow = 0` 时关闭。
+fn build_connect_options(database_config: &DatabaseConfig) -> Result<PgConnectOptions> {
+    let connect_options: PgConnectOptions = database_config.url.parse().context(SqlxSnafu)?;
+    Ok(if database_config.slow.is_zero() {
+        connect_options.log_slow_statements(LevelFilter::Off, Duration::ZERO)
+    } else {
+        connect_options.log_slow_statements(LevelFilter::Warn, database_config.slow)
+    })
 }
 
 /// 根据配置创建并连接 PostgreSQL 连接池。
@@ -337,6 +399,8 @@ pub async fn new_pg_pool(config: &Config, pool_stat: Option<Arc<PoolStat>>) -> R
     info!(
         target: LOG_TARGET,
         url = database_config.redacted_url,
+        slow_ms = database_config.slow.as_millis(),
+        acquire_slow_ms = database_config.acquire_slow.as_millis(),
         "connect to database"
     );
 
@@ -347,6 +411,13 @@ pub async fn new_pg_pool(config: &Config, pool_stat: Option<Arc<PoolStat>>) -> R
         .idle_timeout(database_config.idle_timeout)
         .max_lifetime(database_config.max_lifetime)
         .test_before_acquire(database_config.test_before_acquire);
+    options = if database_config.acquire_slow.is_zero() {
+        options.acquire_slow_level(LevelFilter::Off)
+    } else {
+        options
+            .acquire_slow_level(LevelFilter::Warn)
+            .acquire_slow_threshold(database_config.acquire_slow)
+    };
 
     if let Some(pool_stat) = pool_stat {
         let after_connect_pool_stat = pool_stat.clone();
@@ -384,8 +455,9 @@ pub async fn new_pg_pool(config: &Config, pool_stat: Option<Arc<PoolStat>>) -> R
             });
     }
 
+    let connect_options = build_connect_options(&database_config)?;
     options
-        .connect(database_config.url.as_str())
+        .connect_with(connect_options)
         .await
         .context(SqlxSnafu)
 }
@@ -542,5 +614,50 @@ mod tests {
         let invalid = BaseError::from(Error::InvalidConfig { message: "bad" });
         assert_eq!(invalid.status(), 500);
         assert!(invalid.is_exception());
+    }
+
+    #[test]
+    fn default_pool_params_and_overrides_are_applied() {
+        let defaults =
+            new_database_config(&config("postgres://app:pw@db:5432/tibba")).expect("解析默认配置");
+        assert_eq!(defaults.max_connections, 10);
+        assert_eq!(defaults.min_connections, 0);
+        assert_eq!(defaults.connect_timeout, Duration::from_secs(15));
+        assert_eq!(defaults.idle_timeout, Duration::from_secs(60));
+        assert_eq!(defaults.max_lifetime, Duration::from_secs(6 * 3600));
+        assert!(defaults.test_before_acquire);
+        assert_eq!(defaults.slow, Duration::from_secs(1));
+        assert_eq!(defaults.acquire_slow, Duration::from_secs(2));
+        assert!(build_connect_options(&defaults).is_ok());
+
+        let overridden = new_database_config(&config(
+            "postgres://app:pw@db:5432/tibba?min_connections=2&connect_timeout=5s&slow=2s&acquire_slow=5s&sslmode=require",
+        ))
+        .expect("解析覆盖配置");
+        assert_eq!(overridden.min_connections, 2);
+        assert_eq!(overridden.connect_timeout, Duration::from_secs(5));
+        assert_eq!(overridden.slow, Duration::from_secs(2));
+        assert_eq!(overridden.acquire_slow, Duration::from_secs(5));
+        assert_eq!(
+            overridden.url,
+            "postgres://app:pw@db:5432/tibba?sslmode=require"
+        );
+        assert!(build_connect_options(&overridden).is_ok());
+
+        let aliased = new_database_config(&config(
+            "postgres://app:pw@db:5432/tibba?slow_threshold=3s&acquire_slow_threshold=6s",
+        ))
+        .expect("解析别名配置");
+        assert_eq!(aliased.slow, Duration::from_secs(3));
+        assert_eq!(aliased.acquire_slow, Duration::from_secs(6));
+        assert_eq!(aliased.url, "postgres://app:pw@db:5432/tibba");
+
+        let disabled = new_database_config(&config(
+            "postgres://app:pw@db:5432/tibba?slow=0s&acquire_slow=0s",
+        ))
+        .expect("解析零值关闭配置");
+        assert!(disabled.slow.is_zero());
+        assert!(disabled.acquire_slow.is_zero());
+        assert!(build_connect_options(&disabled).is_ok());
     }
 }

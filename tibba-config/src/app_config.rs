@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use super::{
-    BuildSnafu, ConflictingSecretSnafu, EmptySecretFileSnafu, Error, InvalidByteSizeSnafu,
-    ParseSizeSnafu, ReadSnafu, SecretFileSnafu, SecretFileTooLargeSnafu,
+    BuildSnafu, ConflictingSecretSnafu, DotenvFileSnafu, DotenvFileTooLargeSnafu,
+    EmptySecretFileSnafu, Error, InvalidByteSizeSnafu, ParseSizeSnafu, ReadSnafu, SecretFileSnafu,
+    SecretFileTooLargeSnafu,
 };
 use config::{Config as RawConfig, Environment, File, FileFormat, Map};
 use parse_size::parse_size;
@@ -22,6 +23,7 @@ use serde::Deserialize;
 use snafu::{ResultExt, ensure};
 use std::borrow::Cow;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -163,6 +165,165 @@ fn expand_secret_files(
     Ok(expanded)
 }
 
+/// 剥离未加引号值中的行尾注释：仅当 `#` 前紧跟空白字符时才视作注释起点，
+/// 避免误伤 URL `#fragment` 或密码中紧邻字符的 `#`。
+fn strip_unquoted_comment(value: &str) -> &str {
+    let bytes = value.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'#' && idx > 0 && bytes[idx - 1].is_ascii_whitespace() {
+            return &value[..idx];
+        }
+    }
+    value
+}
+
+fn parse_quoted_dotenv_value(
+    trimmed: &str,
+    quote: char,
+    path_str: &str,
+    line_no: usize,
+) -> Result<String> {
+    let rest = &trimmed[quote.len_utf8()..];
+    let mut out = String::new();
+    let mut chars = rest.char_indices();
+    let mut closed_at = None;
+
+    while let Some((idx, ch)) = chars.next() {
+        if quote == '"' && ch == '\\' {
+            let Some((_, escaped)) = chars.next() else {
+                return Err(Error::InvalidDotenvLine {
+                    path: path_str.to_string(),
+                    line: line_no,
+                });
+            };
+            match escaped {
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                't' => out.push('\t'),
+                '\\' => out.push('\\'),
+                '"' => out.push('"'),
+                other => {
+                    out.push('\\');
+                    out.push(other);
+                }
+            }
+            continue;
+        }
+        if ch == quote {
+            closed_at = Some(idx + ch.len_utf8());
+            break;
+        }
+        out.push(ch);
+    }
+
+    let Some(end_idx) = closed_at else {
+        return Err(Error::InvalidDotenvLine {
+            path: path_str.to_string(),
+            line: line_no,
+        });
+    };
+    let trailing = rest[end_idx..].trim_start();
+    if !trailing.is_empty() && !trailing.starts_with('#') {
+        return Err(Error::InvalidDotenvLine {
+            path: path_str.to_string(),
+            line: line_no,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_dotenv_value(raw_val: &str, path_str: &str, line_no: usize) -> Result<String> {
+    let trimmed = raw_val.trim();
+    if trimmed.starts_with('\'') {
+        parse_quoted_dotenv_value(trimmed, '\'', path_str, line_no)
+    } else if trimmed.starts_with('"') {
+        parse_quoted_dotenv_value(trimmed, '"', path_str, line_no)
+    } else {
+        Ok(strip_unquoted_comment(trimmed).trim_end().to_string())
+    }
+}
+
+fn load_single_dotenv_file(path: &Path, vars: &mut Map<String, String>) -> Result<()> {
+    let path_str = path.to_string_lossy().into_owned();
+    let mut file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(Error::DotenvFile {
+                path: path_str,
+                source,
+            });
+        }
+    };
+
+    let mut buf = zeroize::Zeroizing::new(Vec::new());
+    file.by_ref()
+        .take(MAX_SECRET_FILE_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .context(DotenvFileSnafu {
+            path: path_str.clone(),
+        })?;
+    ensure!(
+        buf.len() <= MAX_SECRET_FILE_BYTES,
+        DotenvFileTooLargeSnafu {
+            path: path_str,
+            limit: MAX_SECRET_FILE_BYTES,
+        }
+    );
+
+    let text = match std::str::from_utf8(&buf) {
+        Ok(s) => s,
+        Err(err) => {
+            return Err(Error::DotenvFile {
+                path: path_str,
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+            });
+        }
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
+    for (idx, raw_line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let line = raw_line.trim_end_matches('\r').trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line
+            .strip_prefix("export")
+            .and_then(|rest| rest.strip_prefix(|c: char| c.is_ascii_whitespace()))
+            .map(str::trim_start)
+            .unwrap_or(line);
+
+        let Some((raw_key, raw_val)) = line.split_once('=') else {
+            return Err(Error::InvalidDotenvLine {
+                path: path_str,
+                line: line_no,
+            });
+        };
+        let key = raw_key.trim();
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(Error::InvalidDotenvLine {
+                path: path_str,
+                line: line_no,
+            });
+        }
+
+        let value = parse_dotenv_value(raw_val, &path_str, line_no)?;
+        vars.insert(key.to_string(), value);
+    }
+
+    Ok(())
+}
+
+/// 按顺序读取可选的 `.env` 文件列表（不存在时静默跳过），后加入的文件覆盖前者。
+fn load_optional_dotenv_files(paths: &[PathBuf]) -> Result<Map<String, String>> {
+    let mut vars = Map::new();
+    for path in paths {
+        load_single_dotenv_file(path, &mut vars)?;
+    }
+    Ok(vars)
+}
+
 /// 应用配置，封装底层 `config::Config`，提供命名空间与便捷读取方法。
 ///
 /// 由 [`Config::builder`] 构造；环境变量前缀只在构造期用于装配 `Environment`
@@ -207,6 +368,8 @@ impl std::fmt::Debug for Config {
 pub struct ConfigBuilder {
     /// TOML 源，按加入顺序生效，后者覆盖前者。
     sources: Vec<String>,
+    /// 可选 `.env` 文件路径，按加入顺序加载（后加入覆盖前者，优先级低于真实环境变量）。
+    dotenv_files: Vec<PathBuf>,
     /// 环境变量前缀；`None` 表示不挂载环境变量源。
     env_prefix: Option<String>,
     /// 环境变量层级分隔符，`None` 时取 [`ENV_SEPARATOR`]。
@@ -223,6 +386,7 @@ impl std::fmt::Debug for ConfigBuilder {
                 "sources",
                 &format_args!("<{} redacted>", self.sources.len()),
             )
+            .field("dotenv_files", &self.dotenv_files)
             .field("env_prefix", &self.env_prefix)
             .field("env_separator", &self.env_separator)
             .finish()
@@ -237,6 +401,16 @@ impl ConfigBuilder {
         if !data.is_empty() {
             self.sources.push(data);
         }
+        self
+    }
+
+    /// 追加一个可选的 `.env` 文件源（文件不存在时静默跳过，需配合 [`Self::with_env_prefix`] 生效）。
+    ///
+    /// 由应用内直接解析而非交给 shell `source`，即使 URL 中含未加引号的 `&` / `?` / `$`
+    /// 也不会被 shell 拆成后台子命令；优先级低于真实进程环境变量，高于 TOML 源。
+    #[must_use]
+    pub fn add_optional_dotenv_file(mut self, path: impl Into<PathBuf>) -> Self {
+        self.dotenv_files.push(path.into());
         self
     }
 
@@ -302,11 +476,18 @@ impl ConfigBuilder {
             //
             // 用 vars_os 而非 vars：后者遇到非 UTF-8 的环境变量会 panic，而那与本
             // 进程的配置毫不相干——跳过即可，不该让别人的脏环境变量掀翻启动。
-            let raw: Map<String, String> = env_source.unwrap_or_else(|| {
+            let mut raw = load_optional_dotenv_files(&self.dotenv_files)?;
+            let process_env: Map<String, String> = env_source.unwrap_or_else(|| {
                 std::env::vars_os()
                     .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
                     .collect()
             });
+            // 真实进程环境变量优先级高于 dotenv 文件；空串视作未设置，避免抹掉 dotenv 配置
+            for (k, v) in process_env {
+                if !v.is_empty() || !raw.contains_key(&k) {
+                    raw.insert(k, v);
+                }
+            }
             let source = expand_secret_files(raw, &prefix, separator)?;
 
             let env = Environment::with_prefix(&prefix)
@@ -1072,5 +1253,80 @@ mod tests {
     #[test]
     fn config_error_size_stays_compact() {
         assert!(std::mem::size_of::<Error>() <= 64);
+    }
+
+    #[test]
+    fn dotenv_preserves_unquoted_ampersands_and_special_chars() {
+        let dir = temp_dir("dotenv-uri");
+        let dotenv_path = dir.join(".env.local");
+        let uri = "postgres://user:p$ss#1@ep-example.neon.tech/neondb?sslmode=require&channel_binding=require";
+        let content = format!(
+            "# comment\n\nTIBBA_WEB__DATABASE__URI={uri}\nexport TIBBA_WEB__REDIS__URI='rediss://:r$s#2@redis.example.com:6379' # inline note\nTIBBA_WEB__BASIC__SECRET=\"quoted\\nsecret\\\\x\"\n"
+        );
+        std::fs::write(&dotenv_path, content).expect("write .env.local");
+
+        let config = Config::builder()
+            .add_toml(
+                r#"
+                [database]
+                uri = "postgres://fallback"
+                [redis]
+                uri = "redis://fallback"
+                [basic]
+                secret = "fallback"
+                "#,
+            )
+            .add_optional_dotenv_file(&dotenv_path)
+            .with_env_prefix("TIBBA_WEB")
+            .build_with_env(Some(Map::new()))
+            .expect("build config with dotenv");
+
+        assert_eq!(config.get_string("database.uri").unwrap(), uri);
+        assert_eq!(
+            config.get_string("redis.uri").unwrap(),
+            "rediss://:r$s#2@redis.example.com:6379"
+        );
+        assert_eq!(
+            config.get_string("basic.secret").unwrap(),
+            "quoted\nsecret\\x"
+        );
+    }
+
+    #[test]
+    fn process_env_overrides_dotenv_and_missing_dotenv_is_ignored() {
+        let dir = temp_dir("dotenv-precedence");
+        let dotenv_path = dir.join(".env.local");
+        std::fs::write(&dotenv_path, "MYAPP__A=from-dotenv\nMYAPP__B=from-dotenv\n")
+            .expect("write dotenv");
+
+        let config = Config::builder()
+            .add_toml("a = \"from-toml\"\nb = \"from-toml\"\nc = \"from-toml\"\n")
+            .add_optional_dotenv_file(dir.join("missing.env"))
+            .add_optional_dotenv_file(&dotenv_path)
+            .with_env_prefix("MYAPP")
+            .build_with_env(Some(env_map(&[
+                ("MYAPP__A", "from-process"),
+                ("MYAPP__B", ""),
+            ])))
+            .expect("build config");
+
+        assert_eq!(config.get_string("a").unwrap(), "from-process");
+        assert_eq!(config.get_string("b").unwrap(), "from-dotenv");
+        assert_eq!(config.get_string("c").unwrap(), "from-toml");
+    }
+
+    #[test]
+    fn invalid_dotenv_syntax_reports_line_without_leaking_value() {
+        let dir = temp_dir("dotenv-invalid");
+        let dotenv_path = dir.join(".env.local");
+        std::fs::write(&dotenv_path, "OK=1\nBAD_LINE_SECRET_TOKEN_XYZ\n").expect("write dotenv");
+
+        let err = Config::builder()
+            .add_optional_dotenv_file(&dotenv_path)
+            .with_env_prefix("MYAPP")
+            .build_with_env(Some(Map::new()))
+            .expect_err("invalid line must fail");
+        assert!(matches!(err, Error::InvalidDotenvLine { line: 2, .. }));
+        assert!(!err.to_string().contains("SECRET_TOKEN_XYZ"));
     }
 }

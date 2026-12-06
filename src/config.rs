@@ -217,8 +217,14 @@ fn load_config() -> Result<&'static Config> {
     if let Some(config) = CONFIGS.get() {
         return Ok(config);
     }
-    // default.toml 打底，{ENV}.toml 覆盖，环境变量 TIBBA_WEB__ 优先级最高
+    // default.toml 打底，{ENV}.toml 覆盖，dev 下加载 .env.local，真实环境变量 TIBBA_WEB__ 优先级最高
     let mut builder = Config::builder().with_env_prefix("TIBBA_WEB");
+    if is_development() {
+        if std::path::Path::new(".env.local").exists() {
+            info!(target: LOG_TARGET, "load dotenv from .env.local");
+        }
+        builder = builder.add_optional_dotenv_file(".env.local");
+    }
     for name in ["default.toml", &format!("{}.toml", tibba_util::get_env())] {
         let data =
             embedded_config(name).ok_or_else(|| config_error(format!("{name} not found")))?;

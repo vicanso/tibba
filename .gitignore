@@ -20,6 +20,10 @@ default_*
 report.*
 .shuttle*
 Secrets*.toml
+.env
+.env.*
+!.env.example
+.envrc
 tmp.png
 Cargo.lock
 .claude

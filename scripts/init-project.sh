@@ -115,11 +115,14 @@ fi
 
 mkdir -p "$TARGET"
 
-# 复制仓库：排除构建产物与 VCS 元数据。用 tar 管道以保留权限（entrypoint.sh 的 +x）
-echo "复制仓库（排除 target/ .git/）..."
+# 复制仓库：排除构建产物、VCS 元数据及本地密钥文件。用 tar 管道以保留权限（entrypoint.sh 的 +x）
+echo "复制仓库（排除 target/ .git/ .env*）..."
 tar -C "$SRC_DIR" \
     --exclude='./target' \
     --exclude='./.git' \
+    --exclude='./.env' \
+    --exclude='./.env.local' \
+    --exclude='./.envrc' \
     --exclude='./.DS_Store' \
     -cf - . | tar -C "$TARGET" -xf -
 
@@ -138,7 +141,7 @@ find src -name '*.rs' -type f -exec perl -i -pe 's/"tibba:/"'"$NAME"':/g' {} +
 
 # 配置环境变量前缀。TIBBA_WEB 后面紧跟 __ 时**不能**在尾部加 \b——`_` 是单词字符，
 # \b 不成立，会漏掉 TIBBA_WEB__BASIC__SECRET 这类。故只在头部加边界。
-find . \( -name '*.rs' -o -name '*.md' -o -name '*.toml' \) -type f \
+find . \( -name '*.rs' -o -name '*.md' -o -name '*.toml' -o -name '.env.example' \) -type f \
     -exec perl -i -pe 's/\bTIBBA_WEB/'"$UPPER"'_WEB/g' {} +
 
 # 运行时环境变量（仅主应用与 README 用到）
