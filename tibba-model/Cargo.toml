@@ -8,7 +8,7 @@ homepage.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 keywords = ["tibba", "model", "sql"]
-description = "PostgreSQL pool and core data models for tibba"
+description = "PostgreSQL pool, query helpers and optional job queue for tibba"
 
 
 [lib]
@@ -22,7 +22,6 @@ job = ["dep:dashmap", "dep:metrics", "tokio/time", "tokio/sync"]
 
 [dependencies]
 dashmap = { workspace = true, optional = true }
-http = { workspace = true }
 humantime-serde = { workspace = true }
 metrics = { workspace = true, optional = true }
 serde = { workspace = true }
@@ -32,8 +31,6 @@ sqlx = { workspace = true }
 tokio = { workspace = true }
 tibba-config = { workspace = true }
 tibba-error = { workspace = true }
-# 密码入库前做 Argon2id 哈希（register / update_password）
-tibba-crypto = { workspace = true }
 tibba-util = { workspace = true }
 time = { workspace = true }
 tracing = { workspace = true }

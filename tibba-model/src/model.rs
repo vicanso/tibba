@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Error, JsonSnafu, SchemaOption, SchemaView, parse_primitive_datetime};
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use super::{Error, JsonSnafu};
+use serde::Deserialize;
 use snafu::ResultExt;
-use sqlx::{Pool, Postgres, QueryBuilder};
+use sqlx::{Postgres, QueryBuilder};
 use std::collections::HashMap;
-use std::future::Future;
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -153,167 +151,6 @@ pub const ACTIVE_WHERE: &str = " WHERE deleted_at IS NULL";
 /// 软删除 `SET` 子句（不含表名），供文档与手工拼接时保持语义一致。
 pub const SOFT_DELETE_SET: &str = " SET deleted_at = NOW(), modified = NOW()";
 
-pub trait Model: Send + Sync {
-    type Output: Serialize + Send;
-    fn new() -> Self;
-    fn schema_view<'a>(
-        &'a self,
-        pool: &'a Pool<Postgres>,
-    ) -> impl Future<Output = SchemaView> + Send + 'a;
-    /// 允许客户端 `order_by` 使用的列名（不含 `-` 前缀）。
-    ///
-    /// 默认 [`DEFAULT_ORDERABLE_COLUMNS`]；含敏感字段的表应覆写为明确白名单。
-    fn orderable_columns(&self) -> &'static [&'static str] {
-        DEFAULT_ORDERABLE_COLUMNS
-    }
-    fn keyword(&self) -> String {
-        String::new()
-    }
-    fn push_filter_conditions(
-        &self,
-        _qb: &mut QueryBuilder<Postgres>,
-        _filters: &HashMap<String, String>,
-    ) -> Result<()> {
-        Ok(())
-    }
-    fn push_conditions(
-        &self,
-        qb: &mut QueryBuilder<Postgres>,
-        params: &ModelListParams,
-    ) -> Result<()> {
-        qb.push(" WHERE deleted_at IS NULL");
-
-        let col = self.keyword();
-        if !col.is_empty()
-            && col.chars().all(|c| c.is_alphanumeric() || c == '_')
-            && let Some(keyword) = &params.keyword
-        {
-            qb.push(format!(" AND {col} LIKE "));
-            qb.push_bind(format!("%{}%", escape_like(keyword)));
-        }
-
-        if let Some(filters) = params.parse_filters()? {
-            if let Some(modified) = filters.get("modified") {
-                let modified = modified.trim();
-                if !modified.is_empty() {
-                    let (start, end) =
-                        modified
-                            .split_once(',')
-                            .ok_or_else(|| Error::InvalidDatetime {
-                                value: modified.to_string(),
-                            })?;
-                    let start = start.trim();
-                    if !start.is_empty() {
-                        let dt = parse_primitive_datetime(start)?;
-                        qb.push(" AND modified >= ");
-                        qb.push_bind(dt);
-                    }
-                    let end = end.trim();
-                    if !end.is_empty() {
-                        let dt = parse_primitive_datetime(end)?;
-                        qb.push(" AND modified <= ");
-                        qb.push_bind(dt);
-                    }
-                }
-            }
-            self.push_filter_conditions(qb, &filters)?;
-        }
-
-        Ok(())
-    }
-    fn insert<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _params: serde_json::Value,
-    ) -> impl Future<Output = Result<u64>> + Send + 'a {
-        async {
-            Err(Error::NotSupported {
-                name: "insert".to_string(),
-            })
-        }
-    }
-    fn get_by_id<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _id: u64,
-    ) -> impl Future<Output = Result<Option<Self::Output>>> + Send + 'a {
-        async {
-            Err(Error::NotSupported {
-                name: "get_by_id".to_string(),
-            })
-        }
-    }
-    fn delete_by_id<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _id: u64,
-    ) -> impl Future<Output = Result<()>> + Send + 'a {
-        async {
-            Err(Error::NotSupported {
-                name: "delete_by_id".to_string(),
-            })
-        }
-    }
-    fn update_by_id<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _id: u64,
-        _params: serde_json::Value,
-    ) -> impl Future<Output = Result<()>> + Send + 'a {
-        async {
-            Err(Error::NotSupported {
-                name: "update_by_id".to_string(),
-            })
-        }
-    }
-    fn count<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _params: &'a ModelListParams,
-    ) -> impl Future<Output = Result<i64>> + Send + 'a {
-        async {
-            Err(Error::NotSupported {
-                name: "count".to_string(),
-            })
-        }
-    }
-    fn list<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _params: &'a ModelListParams,
-    ) -> impl Future<Output = Result<Vec<Self::Output>>> + Send + 'a {
-        async {
-            Err(Error::NotSupported {
-                name: "list".to_string(),
-            })
-        }
-    }
-    fn list_and_count<'a>(
-        &'a self,
-        pool: &'a Pool<Postgres>,
-        count: bool,
-        params: &'a ModelListParams,
-    ) -> impl Future<Output = Result<serde_json::Value>> + Send + 'a {
-        async move {
-            if count {
-                let (n, items) =
-                    tokio::try_join!(self.count(pool, params), self.list(pool, params))?;
-                Ok(json!({ "count": n, "items": items }))
-            } else {
-                let items = self.list(pool, params).await?;
-                Ok(json!({ "count": -1_i64, "items": items }))
-            }
-        }
-    }
-    fn search_options<'a>(
-        &'a self,
-        _pool: &'a Pool<Postgres>,
-        _keyword: Option<String>,
-    ) -> impl Future<Output = Result<Vec<SchemaOption>>> + Send + 'a {
-        async { Ok(vec![]) }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,34 +244,5 @@ mod tests {
         assert!(SOFT_DELETE_SET.contains("deleted_at"));
         assert!(ACTIVE_BY_ID_WHERE.contains("deleted_at IS NULL"));
         assert_eq!(ACTIVE_WHERE, " WHERE deleted_at IS NULL");
-    }
-
-    #[test]
-    fn push_conditions_rejects_invalid_modified_range() {
-        struct Dummy;
-        impl Model for Dummy {
-            type Output = serde_json::Value;
-            fn new() -> Self {
-                Self
-            }
-            async fn schema_view(&self, _pool: &Pool<Postgres>) -> SchemaView {
-                SchemaView::default()
-            }
-        }
-        let params = ModelListParams {
-            filters: Some(r#"{"modified":"not-a-date,2026-06-05T00:00:00Z"}"#.to_string()),
-            ..Default::default()
-        };
-        let mut qb = QueryBuilder::<Postgres>::new("SELECT 1 FROM t");
-        let err = Dummy.push_conditions(&mut qb, &params).unwrap_err();
-        assert!(matches!(err, Error::InvalidDatetime { .. }));
-
-        let no_comma = ModelListParams {
-            filters: Some(r#"{"modified":"2026-06-05T00:00:00Z"}"#.to_string()),
-            ..Default::default()
-        };
-        let mut qb2 = QueryBuilder::<Postgres>::new("SELECT 1 FROM t");
-        let err2 = Dummy.push_conditions(&mut qb2, &no_comma).unwrap_err();
-        assert!(matches!(err2, Error::InvalidDatetime { .. }));
     }
 }

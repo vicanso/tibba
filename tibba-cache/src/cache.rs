@@ -12,17 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{
-    CompressionSnafu, Error, RedisClient, RedisClientConn, RedisDedicatedConn, RedisSnafu,
-    SerdeJsonSnafu,
-};
+use super::{Error, RedisClient, RedisClientConn, RedisDedicatedConn, RedisSnafu, SerdeJsonSnafu};
 use redis::{AsyncCommands, cmd, pipe};
 use serde::{Serialize, de::DeserializeOwned};
 use snafu::ResultExt;
 use std::{borrow::Cow, time::Duration};
-use tibba_util::{Algorithm, compress, decompress};
-
-const DEFAULT_ZSTD: Algorithm = Algorithm::Zstd(3);
 
 type Result<T> = std::result::Result<T, Error>;
 
@@ -365,79 +359,6 @@ impl RedisCache {
             .await
             .context(RedisSnafu { category: "pttl" })?;
         Ok(result)
-    }
-
-    async fn set_struct_compressed<T>(
-        &self,
-        key: &str,
-        value: &T,
-        ttl: Option<Duration>,
-        algorithm: Algorithm,
-    ) -> Result<()>
-    where
-        T: ?Sized + Serialize,
-    {
-        let value = serde_json::to_vec(value).context(SerdeJsonSnafu)?;
-        let buf = compress(&value, algorithm).context(CompressionSnafu)?;
-        self.set_value(&self.get_key(key), &buf, self.get_ttl_ms(ttl))
-            .await
-    }
-
-    async fn get_struct_compressed<T>(&self, key: &str, algorithm: Algorithm) -> Result<Option<T>>
-    where
-        T: DeserializeOwned,
-    {
-        let value: Option<Vec<u8>> = self.get_value(&self.get_key(key)).await?;
-        match value {
-            None => Ok(None),
-            Some(compressed_buf) => {
-                let buf = decompress(&compressed_buf, algorithm).context(CompressionSnafu)?;
-                serde_json::from_slice(&buf)
-                    .context(SerdeJsonSnafu)
-                    .map(Some)
-            }
-        }
-    }
-
-    /// 将结构体序列化为 JSON 并以 LZ4 压缩后存入 Redis。
-    /// LZ4 压缩速度快，适合对延迟敏感的场景。
-    pub async fn set_struct_lz4<T>(&self, key: &str, value: &T, ttl: Option<Duration>) -> Result<()>
-    where
-        T: ?Sized + Serialize,
-    {
-        self.set_struct_compressed(key, value, ttl, Algorithm::Lz4)
-            .await
-    }
-
-    /// 从 Redis 读取并以 LZ4 解压后反序列化为结构体，键不存在时返回 `None`。
-    pub async fn get_struct_lz4<T>(&self, key: &str) -> Result<Option<T>>
-    where
-        T: DeserializeOwned,
-    {
-        self.get_struct_compressed(key, Algorithm::Lz4).await
-    }
-
-    /// 将结构体序列化为 JSON 并以 Zstd 压缩后存入 Redis。
-    /// Zstd 压缩率更高，适合对存储空间敏感的场景。
-    pub async fn set_struct_zstd<T>(
-        &self,
-        key: &str,
-        value: &T,
-        ttl: Option<Duration>,
-    ) -> Result<()>
-    where
-        T: ?Sized + Serialize,
-    {
-        self.set_struct_compressed(key, value, ttl, DEFAULT_ZSTD)
-            .await
-    }
-
-    /// 从 Redis 读取并以 Zstd 解压后反序列化为结构体，键不存在时返回 `None`。
-    pub async fn get_struct_zstd<T>(&self, key: &str) -> Result<Option<T>>
-    where
-        T: DeserializeOwned,
-    {
-        self.get_struct_compressed(key, DEFAULT_ZSTD).await
     }
 }
 

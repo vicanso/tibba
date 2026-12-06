@@ -20,11 +20,11 @@ use tibba_middleware::{Cors, MiddlewareOptions};
 #[test]
 fn middleware_options_default_and_minimal() {
     let full = MiddlewareOptions::default();
-    assert!(full.csrf && full.api_key && full.http_cache);
+    assert!(full.csrf && full.otel && !full.http_cache);
 
     let min = MiddlewareOptions::minimal().with_csrf(true);
     assert!(min.csrf);
-    assert!(!min.api_key);
+    assert!(!min.http_cache);
     assert!(!min.otel);
 }
 
@@ -95,63 +95,6 @@ async fn stats_and_tracker_without_entry_do_not_panic() {
 
     let resp = app.oneshot(req).await.expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
-}
-
-#[tokio::test]
-async fn i18n_middleware_localizes_error_and_sets_vary() {
-    use axum::Router;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
-    use axum::middleware::from_fn;
-    use axum::response::IntoResponse;
-    use axum::routing::get;
-    use http_body_util::BodyExt;
-    use tibba_middleware::i18n::{Catalog, i18n};
-    use tower::ServiceExt;
-
-    let _ = tibba_middleware::i18n::init(
-        Catalog::new("en")
-            .add("en", "not_logged_in", "Authentication required.")
-            .add("zh", "not_logged_in", "请先登录后再操作。"),
-    );
-
-    let app = Router::new()
-        .route(
-            "/err",
-            get(|| async {
-                TibbaError::new("raw message")
-                    .with_category("session")
-                    .with_sub_category("not_logged_in")
-                    .with_status(401)
-                    .into_response()
-            }),
-        )
-        .layer(from_fn(i18n));
-
-    let req = Request::builder()
-        .uri("/err")
-        .header(header::ACCEPT_LANGUAGE, "zh-CN,zh;q=0.9")
-        .body(Body::empty())
-        .expect("build request");
-
-    let resp = app.oneshot(req).await.expect("oneshot");
-    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-    let has_vary_lang = resp
-        .headers()
-        .get_all(header::VARY)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|v| v.to_ascii_lowercase().contains("accept-language"));
-    assert!(has_vary_lang, "Vary header must include accept-language");
-
-    let body = resp
-        .into_body()
-        .collect()
-        .await
-        .expect("collect body")
-        .to_bytes();
-    let json: serde_json::Value = serde_json::from_slice(&body).expect("json body");
-    assert_eq!(json["message"], "请先登录后再操作。");
 }
 
 #[tokio::test]

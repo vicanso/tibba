@@ -28,18 +28,13 @@ use tracing_subscriber::util::SubscriberInitExt;
 /// 可通过 `RUST_LOG=tibba:app=info`（或 `debug`）进行过滤。
 const LOG_TARGET: &str = "tibba:app";
 
-/// 进程退出时等待异步任务队列排空的上限：HTTP 优雅关闭后通知 worker 跑完在途任务，
-/// 超过此时长则放弃等待，残留在途任务由 reaper 在可见性超时后重排。
-#[cfg(feature = "job")]
-const JOB_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-mod admin_web;
 mod app_ctx;
 mod config;
-mod i18n;
 mod metrics;
+mod models;
 mod openapi;
 mod router;
+mod routers;
 
 /// 初始化日志 + 可选 OTLP 分布式追踪。
 ///
@@ -138,21 +133,15 @@ fn shutdown_otel() {
 async fn bootstrap_super_admins(
     pool: &'static sqlx::PgPool,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use tibba_model::{Model, ROLE_SUPER_ADMIN, UserModel};
+    use crate::models::user::{ROLE_SUPER_ADMIN, UserModel};
     let model = UserModel::new();
     for account in &config::must_get_basic_config().super_admins {
         let granted = model
             .grant_role_by_account(pool, account, ROLE_SUPER_ADMIN)
-            .await
-            .map_err(tibba_error::Error::from)?;
+            .await?;
         if granted {
             warn!(target: LOG_TARGET, account, "granted super admin role");
-        } else if model
-            .get_by_account(pool, account)
-            .await
-            .map_err(tibba_error::Error::from)?
-            .is_none()
-        {
+        } else if model.get_by_account(pool, account).await?.is_none() {
             warn!(
                 target: LOG_TARGET,
                 account,
@@ -183,21 +172,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     config::init_config()?;
     metrics::install_recorder()?;
-    i18n::init();
 
     let ctx = app_ctx::init().await?;
     bootstrap_super_admins(ctx.pool).await?;
-    tibba_router::rbac::ensure_builtin_permissions(ctx.pool).await?;
-
-    // JWT access token 的撤销校验与 Session 共用 Redis 中的撤销标记
-    #[cfg(feature = "jwt")]
-    {
-        tibba_auth::jwt::init_revocation_cache(ctx.cache);
-    }
-
-    // 持有句柄以便进程退出前优雅排空在途任务（见下方 serve 之后的 shutdown）
-    #[cfg(feature = "job")]
-    let job_workers = tibba_model::job::start(ctx.pool, 4);
+    // 启动前业务钩子：在连接池就绪后、对外提供服务前按优先级顺序执行（fail-fast）
+    tibba_runtime::run_before_tasks().await?;
 
     let basic_config = config::must_get_basic_config();
     let app = router::new_router(ctx)?;
@@ -213,52 +192,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             .map_err(|msg| -> Box<dyn std::error::Error> { msg.into() })?;
     }
 
-    let mw = MiddlewareOptions::default()
-        .with_otel(cfg!(feature = "otel"))
-        .with_api_key(cfg!(feature = "api-key") || cfg!(feature = "app-auth"));
+    let mw = MiddlewareOptions::default().with_otel(cfg!(feature = "otel"));
     info!(
         target: LOG_TARGET,
         otel = mw.otel,
         http_cache = mw.http_cache,
-        i18n = mw.i18n,
-        api_key = mw.api_key,
         csrf = mw.csrf,
         "middleware options"
     );
 
     let session_params = Arc::new(config::get_session_params()?);
-    #[cfg(feature = "api-key")]
-    let api_session_params = session_params.clone();
-    #[allow(unused_mut)]
-    let mut stack_params = MiddlewareStackParams::new(ctx.state, ctx.cache, session_params)
+    let stack_params = MiddlewareStackParams::new(ctx.state, ctx.cache, session_params)
         .with_cors(cors_cfg)
         .with_timeout(basic_config.timeout)
         .with_options(mw);
-    #[cfg(feature = "api-key")]
-    {
-        let pool = ctx.pool;
-        let cache = ctx.cache;
-        stack_params = stack_params.with_post_session_layer(move |router| {
-            router.layer(axum::middleware::from_fn_with_state(
-                (pool, cache, api_session_params),
-                tibba_router::user::api_key_auth,
-            ))
-        });
-    }
-    #[cfg(feature = "app-auth")]
-    {
-        let app_auth_state = tibba_router::app_auth::new_app_auth_state(
-            ctx.configs,
-            ctx.cache,
-            &basic_config.secret,
-        );
-        stack_params = stack_params.with_post_session_layer(move |router| {
-            router.layer(axum::middleware::from_fn_with_state(
-                app_auth_state,
-                tibba_router::app_auth::app_auth_middleware,
-            ))
-        });
-    }
     let app = apply_middleware_stack(app, stack_params);
 
     let state = ctx.state;
@@ -282,35 +229,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await?;
 
-    // HTTP 已优雅排空（不再有新请求入队任务），再排空在途异步任务
-    #[cfg(feature = "job")]
-    {
-        let pool = ctx.pool;
-        if let Ok(before) = tibba_model::job::JobQueue::new(pool).stats().await {
-            info!(
-                target: LOG_TARGET,
-                pending = before.pending,
-                running = before.running,
-                "draining job workers before exit"
-            );
-        }
-        job_workers.shutdown(JOB_DRAIN_TIMEOUT).await;
-        if let Ok(after) = tibba_model::job::JobQueue::new(pool).stats().await {
-            if after.running > 0 {
-                warn!(
-                    target: LOG_TARGET,
-                    pending = after.pending,
-                    running = after.running,
-                    "job workers drained with in-flight tasks remaining; reaper will requeue them"
-                );
-            } else {
-                info!(
-                    target: LOG_TARGET,
-                    pending = after.pending,
-                    "job workers drained cleanly"
-                );
-            }
-        }
+    // HTTP 已优雅排空后先运行业务关闭钩子（连接池仍存活），再关闭底层连接池
+    if let Err(e) = tibba_runtime::run_after_tasks().await {
+        warn!(target: LOG_TARGET, error = %e, "run after tasks failed");
     }
 
     app_ctx::shutdown(ctx).await;

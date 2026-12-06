@@ -30,8 +30,8 @@ serde_json = { workspace = true }
 snafu = { workspace = true }
 tibba-config = { workspace = true }
 tibba-error = { workspace = true }
-# 只用 compress/decompress 与 parse_uri，不需要 util 的 http 簇
-tibba-util = { workspace = true, features = ["compression"] }
+# 只用 parse_uri / nanoid / timestamp，不需要 util 的 http 簇
+tibba-util = { workspace = true }
 # sync：singleflight 的按 key 互斥锁；time：pub/sub 建连超时与重连退避休眠
 tokio = { workspace = true, features = ["sync", "time"] }
 tracing = { workspace = true }

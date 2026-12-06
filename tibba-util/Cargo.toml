@@ -15,12 +15,9 @@ description = "util for tibba"
 name = "tibba_util"
 path = "src/lib.rs"
 
-# 只用 parse_uri / timestamp 等轻量函数的下游（sql、opendal、jwt 等）可通过
-# default-features = false 甩掉两组重依赖；默认全开，现有调用方无需改动。
+# 只用 parse_uri / timestamp 等轻量函数的下游可通过 default-features = false 甩掉 axum-extra/cookie。
 [features]
-default = ["compression", "http"]
-# src/compression.rs：zstd（含 zstd-sys C 编译）+ lz4
-compression = ["dep:lz4_flex", "dep:zstd"]
+default = ["http"]
 # src/http.rs：cookie / header 辅助（axum-extra 一族约 25 个传递依赖）
 http = ["dep:axum-extra", "dep:cookie"]
 
@@ -35,7 +32,6 @@ hex = { workspace = true }
 hmac = { workspace = true }
 mime = { workspace = true }
 humantime = { workspace = true }
-lz4_flex = { workspace = true, optional = true }
 nanoid = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -50,7 +46,6 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
 validator = { workspace = true }
-zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 pretty_assertions = { workspace = true }

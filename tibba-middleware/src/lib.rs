@@ -180,7 +180,6 @@ mod cors;
 mod csrf;
 mod entry;
 mod http_cache;
-pub mod i18n;
 mod idempotency;
 mod limit;
 mod rate_limit;

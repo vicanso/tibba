@@ -10,7 +10,6 @@
 |------|------|---------|
 | `app_state` | `AppState`：服务标识、运行标志、并发计数（流控用）、启动时间 | 始终编译 |
 | `ctx` | task-local 请求上下文 `CTX` / `Context`（设备 ID、trace ID、耗时、登录账号） | 始终编译 |
-| `process` | 进程 CPU / 内存 / 文件描述符 / 磁盘读写采样 | `process-info` |
 | `hook` | 启动前 / 关闭后钩子 | 始终编译 |
 | `shutdown` | 进程级停机信号（`install_shutdown_signal` / `shutdown_token` / `ShutdownToken`） | 始终编译 |
 | `scheduler` | cron 定时任务 | `scheduler` |
@@ -30,18 +29,17 @@
 
 ## Features
 
-两个可选 feature 默认关闭：重依赖不会流向只用轻量部分的下游。
+可选 feature 默认关闭：重依赖不会流向只用轻量部分的下游。
 
 | Feature | 默认 | 引入 | 说明 |
 |---------|------|------|------|
-| `process-info` | 关 | `sysinfo`, `cached` | `current_process_system_info` / `get_process_system_info` |
 | `scheduler` | 关 | `tokio-cron-scheduler` | `Job`, `register_job_task`, `run_scheduler_jobs`, `singleton_cron_job` |
 
 ```toml
 # 只要 AppState / CTX / 启停钩子
 tibba-runtime = "0.3.0"
-# 全部能力
-tibba-runtime = { version = "0.3.0", features = ["process-info", "scheduler"] }
+# 启用 cron 调度器
+tibba-runtime = { version = "0.3.0", features = ["scheduler"] }
 ```
 
 ## 日志

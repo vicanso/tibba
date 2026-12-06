@@ -1,29 +1,18 @@
 # syntax=docker/dockerfile:1
-# 多阶段：admin SPA → Rust 编译 → debian-slim 运行时（小于完整 ubuntu）
-
-FROM node:24-alpine AS webbuilder
-WORKDIR /tibba/admin
-COPY admin/package.json admin/package-lock.json ./
-RUN npm ci --ignore-scripts
-COPY admin/ ./
-RUN npm run build
+# 多阶段：Rust 编译 → debian-slim 运行时
 
 FROM rust:1.98.1 AS builder
 ARG GIT_COMMIT_ID
 WORKDIR /tibba
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cmake ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# 含 admin/dist（来自 webbuilder）与完整源码
-COPY --from=webbuilder /tibba/admin/dist /tibba/admin/dist
 COPY . .
-# webbuilder 的 dist 覆盖 COPY . 可能带来的空 dist
-COPY --from=webbuilder /tibba/admin/dist /tibba/admin/dist
 
 RUN echo "$GIT_COMMIT_ID" | cut -c1-7 > configs/commit_id.txt \
-    && make release-embed \
+    && make release \
     && ls -lh target/release/tibba \
     && (strip target/release/tibba || true)
 

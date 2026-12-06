@@ -15,7 +15,7 @@
 //! 中间件栈装配：统一描述并挂载横切能力，避免应用入口散落重复的 `.layer(...)` 顺序约定。
 
 use crate::{
-    Cors, HttpCache, SecurityHeaders, cors, entry, http_cache, i18n, processing_limit, request_id,
+    Cors, HttpCache, SecurityHeaders, cors, entry, http_cache, processing_limit, request_id,
     security_headers, stats, validate_csrf,
 };
 use axum::BoxError;
@@ -39,17 +39,13 @@ pub const DEFAULT_BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// 默认请求超时时间（30s）。
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 可选中间件开关（默认与主应用一致：全开）。
+/// 可选中间件开关。
 #[derive(Debug, Clone)]
 pub struct MiddlewareOptions {
     /// OpenTelemetry 入站 span（需启用 `otel` feature；未配置 OTLP endpoint 时仍为 no-op）
     pub otel: bool,
-    /// GET ETag / If-None-Match → 304
+    /// GET ETag / If-None-Match → 304（默认关闭，推荐仅在需要的路由单独挂载）
     pub http_cache: bool,
-    /// Accept-Language 错误消息本地化
-    pub i18n: bool,
-    /// API Key（`X-API-Key` / `Authorization: Bearer tibba_…`）注入 Session
-    pub api_key: bool,
     /// Double-submit CSRF（状态变更 + Cookie 会话）
     pub csrf: bool,
 }
@@ -58,9 +54,7 @@ impl Default for MiddlewareOptions {
     fn default() -> Self {
         Self {
             otel: true,
-            http_cache: true,
-            i18n: true,
-            api_key: true,
+            http_cache: false,
             csrf: true,
         }
     }
@@ -73,8 +67,6 @@ impl MiddlewareOptions {
         Self {
             otel: false,
             http_cache: false,
-            i18n: false,
-            api_key: false,
             csrf: false,
         }
     }
@@ -92,25 +84,13 @@ impl MiddlewareOptions {
     }
 
     #[must_use]
-    pub fn with_i18n(mut self, on: bool) -> Self {
-        self.i18n = on;
-        self
-    }
-
-    #[must_use]
-    pub fn with_api_key(mut self, on: bool) -> Self {
-        self.api_key = on;
-        self
-    }
-
-    #[must_use]
     pub fn with_csrf(mut self, on: bool) -> Self {
         self.csrf = on;
         self
     }
 }
 
-/// 在 Session 中间件内侧追加自定义中间件的钩子（例如 `api_key_auth`）。
+/// 在 Session 中间件内侧追加自定义中间件的钩子。
 pub type PostSessionHook = Box<dyn FnOnce(Router) -> Router>;
 
 /// 组装完整 HTTP 中间件栈所需参数。
@@ -197,7 +177,7 @@ impl MiddlewareStackParams {
         self
     }
 
-    /// 注册挂载在 `session` 内侧的自定义层（如 API Key / 应用签名认证）。多次调用会按调用顺序串联保留。
+    /// 注册挂载在 `session` 内侧的自定义层。多次调用会按调用顺序串联保留。
     #[must_use]
     pub fn with_post_session_layer(
         mut self,
@@ -242,16 +222,15 @@ pub async fn handle_middleware_error(
 /// 3. `security_headers`
 /// 4. `cors`
 /// 5. `CompressionLayer`
-/// 6. `i18n`（`options.i18n == true`）
-/// 7. `timeout`（超限经 `handle_middleware_error` 转 408）
-/// 8. `DefaultBodyLimit`
-/// 9. `entry`
-/// 10. `stats`
-/// 11. `processing_limit`
-/// 12. `session`
-/// 13. `post_session_layer`（`options.api_key == true` 时挂载，如 `api_key_auth`）
-/// 14. `validate_csrf`（`options.csrf == true`）
-/// 15. `http_cache`（`options.http_cache == true`）
+/// 6. `timeout`（超限经 `handle_middleware_error` 转 408）
+/// 7. `DefaultBodyLimit`
+/// 8. `entry`
+/// 9. `stats`
+/// 10. `processing_limit`
+/// 11. `session`
+/// 12. `post_session_layer`（若配置）
+/// 13. `validate_csrf`（`options.csrf == true`）
+/// 14. `http_cache`（`options.http_cache == true`）
 pub fn apply_middleware_stack(mut app: Router, params: MiddlewareStackParams) -> Router {
     let mw = params.options;
     if mw.http_cache {
@@ -260,9 +239,7 @@ pub fn apply_middleware_stack(mut app: Router, params: MiddlewareStackParams) ->
     if mw.csrf {
         app = app.layer(from_fn(validate_csrf));
     }
-    if mw.api_key
-        && let Some(hook) = params.post_session_layer
-    {
+    if let Some(hook) = params.post_session_layer {
         app = hook(app);
     }
 
@@ -280,10 +257,6 @@ pub fn apply_middleware_stack(mut app: Router, params: MiddlewareStackParams) ->
                 .layer(HandleErrorLayer::new(handle_middleware_error))
                 .timeout(params.timeout),
         );
-
-    if mw.i18n {
-        app = app.layer(from_fn(i18n::i18n));
-    }
 
     let predicate = SizeAbove::new(1024)
         .and(NotForContentType::GRPC)
@@ -312,23 +285,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_are_all_on() {
+    fn defaults_and_minimal() {
         let o = MiddlewareOptions::default();
-        assert!(o.otel && o.http_cache && o.i18n && o.api_key && o.csrf);
-    }
+        assert!(o.otel && o.csrf && !o.http_cache);
 
-    #[test]
-    fn minimal_is_all_off() {
-        let o = MiddlewareOptions::minimal();
-        assert!(!o.otel && !o.http_cache && !o.i18n && !o.api_key && !o.csrf);
+        let m = MiddlewareOptions::minimal();
+        assert!(!m.otel && !m.http_cache && !m.csrf);
     }
 
     #[test]
     fn fluent_toggles() {
         let o = MiddlewareOptions::minimal()
             .with_csrf(true)
-            .with_api_key(true);
-        assert!(o.csrf && o.api_key);
+            .with_http_cache(true);
+        assert!(o.csrf && o.http_cache);
         assert!(!o.otel);
     }
 }

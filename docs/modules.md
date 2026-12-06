@@ -25,7 +25,6 @@ graph TD
     cache --> util
 
     model --> config
-    model --> crypto
     model --> error
     model --> util
 
@@ -37,9 +36,7 @@ graph TD
     request --> util
 
     auth --> cache
-    auth --> crypto
     auth --> error
-    auth --> request
     auth --> runtime
     auth --> util
 
@@ -48,15 +45,4 @@ graph TD
     middleware --> error
     middleware --> runtime
     middleware --> util
-
-    router --> auth
-    router --> cache
-    router --> crypto
-    router --> error
-    router --> middleware
-    router --> model
-    router --> opendal
-    router --> request
-    router --> runtime
-    router --> util
 ```

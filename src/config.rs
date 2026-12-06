@@ -19,10 +19,6 @@ use std::fmt;
 use std::sync::OnceLock;
 use std::time::Duration;
 use tibba_auth::SessionParams;
-#[cfg(feature = "jwt")]
-use tibba_auth::jwt::{JwtConfig, JwtSigner, init_global_signer};
-#[cfg(feature = "oauth")]
-use tibba_auth::oauth::OAuthConfig;
 use tibba_config::{Config, humantime_serde};
 use tibba_error::Error;
 use tibba_util::{is_development, is_test};
@@ -79,7 +75,7 @@ pub struct BasicConfig {
     /// 请求超时时间
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
-    /// 应用密钥（派生 TOTP 密钥、签名登录防重放令牌，生产禁止用示例值）
+    /// 应用密钥（签名登录防重放令牌，生产禁止用示例值）
     #[validate(length(min = 32), custom(function = "validate_basic_secret"))]
     pub secret: String,
     /// 可选密码哈希全局 pepper，配置后会在启动期注入 `tibba_crypto::PasswordPolicy`。
@@ -87,8 +83,6 @@ pub struct BasicConfig {
     pub password_pepper: Option<String>,
     /// API 路由前缀
     pub prefix: Option<String>,
-    /// Web 静态文件前缀（与 Vite `base` 一致）
-    pub web_prefix: Option<String>,
     /// Git commit ID
     #[serde(default = "default_commit_id")]
     pub commit_id: String,
@@ -118,7 +112,6 @@ impl fmt::Debug for BasicConfig {
                 &self.password_pepper.as_deref().map(redact_secret),
             )
             .field("prefix", &self.prefix)
-            .field("web_prefix", &self.web_prefix)
             .field("commit_id", &self.commit_id)
             .field("cors_allow_origins", &self.cors_allow_origins)
             .field("cors_allow_credentials", &self.cors_allow_credentials)
@@ -220,53 +213,6 @@ pub fn get_session_params() -> Result<SessionParams> {
         .with_max_renewal(session_config.max_renewal))
 }
 
-#[cfg(feature = "email")]
-static EMAIL_CONFIG: OnceLock<tibba_request::email::EmailConfig> = OnceLock::new();
-
-#[cfg(feature = "email")]
-fn new_email_config(app_config: &Config) -> Result<tibba_request::email::EmailConfig> {
-    #[derive(Default, Deserialize)]
-    struct Section {
-        #[serde(default)]
-        email: tibba_request::email::EmailConfig,
-    }
-    Ok(app_config.try_deserialize::<Section>()?.email)
-}
-
-#[cfg(feature = "oauth")]
-static OAUTH_CONFIG: OnceLock<OAuthConfig> = OnceLock::new();
-
-#[cfg(feature = "oauth")]
-fn new_oauth_config(app_config: &Config) -> Result<OAuthConfig> {
-    #[derive(Default, Deserialize)]
-    struct Section {
-        #[serde(default)]
-        oauth: OAuthConfig,
-    }
-    Ok(app_config.try_deserialize::<Section>()?.oauth)
-}
-
-#[cfg(feature = "jwt")]
-static JWT_CONFIG: OnceLock<JwtConfig> = OnceLock::new();
-
-#[cfg(feature = "jwt")]
-fn new_jwt_config(app_config: &Config) -> Result<JwtConfig> {
-    #[derive(Default, Deserialize)]
-    struct Section {
-        #[serde(default)]
-        jwt: JwtConfig,
-    }
-    let jwt_config = app_config.try_deserialize::<Section>()?.jwt;
-    // 启用 JWT（secret 非空）时强制 >=32 字符
-    if jwt_config.is_configured() && jwt_config.secret.len() < 32 {
-        return Err(Error::new(
-            "jwt.secret must be at least 32 chars when configured (set TIBBA_WEB__JWT__SECRET)",
-        )
-        .with_category("config"));
-    }
-    Ok(jwt_config)
-}
-
 fn load_config() -> Result<&'static Config> {
     if let Some(config) = CONFIGS.get() {
         return Ok(config);
@@ -298,28 +244,6 @@ pub fn must_get_basic_config() -> &'static BasicConfig {
         .unwrap_or_else(|| panic!("basic config not initialized"))
 }
 
-#[cfg(feature = "email")]
-pub fn must_get_email_config() -> &'static tibba_request::email::EmailConfig {
-    EMAIL_CONFIG
-        .get()
-        .unwrap_or_else(|| panic!("email config not initialized"))
-}
-
-#[cfg(feature = "oauth")]
-pub fn must_get_oauth_config() -> &'static OAuthConfig {
-    OAUTH_CONFIG
-        .get()
-        .unwrap_or_else(|| panic!("oauth config not initialized"))
-}
-
-#[cfg(feature = "jwt")]
-#[allow(dead_code)]
-pub fn must_get_jwt_config() -> &'static JwtConfig {
-    JWT_CONFIG
-        .get()
-        .unwrap_or_else(|| panic!("jwt config not initialized"))
-}
-
 /// 显式初始化所有应用配置段与全局安全策略；由 `main.rs` 在启动期调用。
 pub fn init_config() -> Result<()> {
     let app_config = load_config()?;
@@ -341,42 +265,6 @@ pub fn init_config() -> Result<()> {
     SESSION_CONFIG
         .set(session_config)
         .map_err(|_| config_error("session config init failed"))?;
-
-    #[cfg(feature = "email")]
-    {
-        let email_config = new_email_config(app_config)?;
-        EMAIL_CONFIG
-            .set(email_config)
-            .map_err(|_| config_error("email config init failed"))?;
-    }
-
-    #[cfg(feature = "oauth")]
-    {
-        let oauth_config = new_oauth_config(app_config)?;
-        OAUTH_CONFIG
-            .set(oauth_config)
-            .map_err(|_| config_error("oauth config init failed"))?;
-    }
-
-    #[cfg(feature = "jwt")]
-    {
-        let jwt_config = new_jwt_config(app_config)?;
-        if jwt_config.is_configured() {
-            if let Some(session) = SESSION_CONFIG.get()
-                && (jwt_config.access_ttl > session.ttl || jwt_config.refresh_ttl > session.ttl)
-            {
-                return Err(config_error(
-                    "jwt.access_ttl and jwt.refresh_ttl must not exceed session.ttl",
-                ));
-            }
-            let signer = JwtSigner::from_config(&jwt_config).map_err(config_error)?;
-            init_global_signer(signer)
-                .map_err(|_| config_error("jwt global signer already initialized"))?;
-        }
-        JWT_CONFIG
-            .set(jwt_config)
-            .map_err(|_| config_error("jwt config init failed"))?;
-    }
 
     Ok(())
 }
@@ -429,41 +317,5 @@ mod tests {
         let session_dbg = format!("{session:?}");
         assert!(!session_dbg.contains("session-secret"), "{session_dbg}");
         assert!(session_dbg.contains("[REDACTED]"), "{session_dbg}");
-    }
-
-    #[cfg(any(feature = "email", feature = "oauth", feature = "jwt"))]
-    #[test]
-    fn optional_config_sections_default_when_missing_and_fail_fast_on_malformed() {
-        let empty = Config::builder().add_toml("").build().expect("empty cfg");
-        #[cfg(feature = "email")]
-        {
-            assert!(new_email_config(&empty).is_ok());
-
-            let bad_email = Config::builder()
-                .add_toml("email = 42")
-                .build()
-                .expect("cfg");
-            assert!(new_email_config(&bad_email).is_err());
-        }
-
-        #[cfg(feature = "oauth")]
-        {
-            assert!(new_oauth_config(&empty).is_ok());
-            let bad_oauth = Config::builder()
-                .add_toml("oauth = \"invalid\"")
-                .build()
-                .expect("cfg");
-            assert!(new_oauth_config(&bad_oauth).is_err());
-        }
-
-        #[cfg(feature = "jwt")]
-        {
-            assert!(new_jwt_config(&empty).is_ok());
-            let bad_jwt = Config::builder()
-                .add_toml("[jwt]\naccess_ttl = \"not-a-duration\"")
-                .build()
-                .expect("cfg");
-            assert!(new_jwt_config(&bad_jwt).is_err());
-        }
     }
 }

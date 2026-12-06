@@ -1,5 +1,5 @@
 #!/bin/bash
-# 按「核心 / 标准」两层发布 tibba-* 到 crates.io（12 个 crate）。
+# 按「核心 / 标准」两层发布 tibba-* 到 crates.io（11 个 crate）。
 # 分层说明见 docs/crates.md；各 crate README 中有 **分层** 标记。
 set -euo pipefail
 
@@ -27,17 +27,13 @@ STANDARD_S1=(
     tibba-model
     tibba-opendal
 )
-# Batch S2 — 认证授权合集（依赖 cache / crypto / request / runtime / config）
+# Batch S2 — 认证授权合集（依赖 cache / runtime / util / error）
 STANDARD_S2=(
     tibba-auth
 )
 # Batch S3 — HTTP 中间件栈（依赖 auth / cache / runtime / util）
 STANDARD_S3=(
     tibba-middleware
-)
-# Batch S4 — 统一业务路由聚合层
-STANDARD_S4=(
-    tibba-router
 )
 
 # 索引刷新等待（秒）；可用环境变量覆盖
@@ -93,14 +89,13 @@ publish_standard() {
     publish_batch "standard/S1 (model/opendal)" "${STANDARD_S1[@]}"
     publish_batch "standard/S2 (auth)" "${STANDARD_S2[@]}"
     publish_batch "standard/S3 (middleware)" "${STANDARD_S3[@]}"
-    publish_batch "standard/S4 (router)" "${STANDARD_S4[@]}"
     echo "######## STANDARD done ########"
 }
 
 list_known() {
     printf '%s\n' \
         "${CORE_C1[@]}" "${CORE_C2[@]}" "${CORE_C3[@]}" \
-        "${STANDARD_S1[@]}" "${STANDARD_S2[@]}" "${STANDARD_S3[@]}" "${STANDARD_S4[@]}"
+        "${STANDARD_S1[@]}" "${STANDARD_S2[@]}" "${STANDARD_S3[@]}"
 }
 
 cmd="${1:-all}"

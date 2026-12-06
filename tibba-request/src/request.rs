@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tibba_error::Error as BaseError;
-use tibba_util::{Stopwatch, timestamp};
+use tibba_util::Stopwatch;
 use tracing::{info, warn};
 #[cfg(feature = "otel")]
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -281,27 +281,6 @@ where
     }
 }
 
-/// 对端 TLS 证书的有效期，用于证书临期告警。
-///
-/// 时间取 Unix 秒而非格式化字符串：本结构的消费者是 `on_done` 里的监控 / 告警逻辑，
-/// 真正要算的是「还有几天过期」，整数直接相减即可，字符串反而要先解析回去。
-/// 需要人类可读格式时由调用方自行格式化。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TlsCertInfo {
-    /// 证书生效时间（Unix 秒）
-    pub not_before: i64,
-    /// 证书过期时间（Unix 秒）
-    pub not_after: i64,
-}
-
-impl TlsCertInfo {
-    /// 距证书过期的剩余秒数；已过期返回负数。
-    #[must_use]
-    pub fn expires_in_secs(&self, now: i64) -> i64 {
-        self.not_after - now
-    }
-}
-
 /// 单次 HTTP 请求的性能统计，各时间字段单位为毫秒。
 #[derive(Default, Clone, Debug)]
 pub struct HttpStats {
@@ -323,13 +302,6 @@ pub struct HttpStats {
     pub serde: u32,
     /// 请求全程总耗时（毫秒）
     pub total: u32,
-    /// 对端 TLS 证书有效期。`None` 表示无可用信息——未启用 `tls-info` feature、
-    /// 请求走的是明文 HTTP、或证书解析失败，三种情况都归于此。
-    ///
-    /// 注：此前这里是 `tls_version` / `tls_not_before` / `tls_not_after` 三个
-    /// `String`，但从未被填充过。`tls_version` 已删除且**无法**补上：reqwest 的
-    /// `TlsInfo` 只暴露 `peer_certificate()`，协商的协议版本不对外提供。
-    pub tls_cert: Option<TlsCertInfo>,
 }
 
 /// HTTP 请求拦截器 trait，用于在请求发出前后注入自定义逻辑（鉴权、日志、错误处理等）。
@@ -425,12 +397,6 @@ impl HttpInterceptor for CommonInterceptor {
     ///
     /// 需要真正异步上报（如把指标 POST 到外部服务）的实现，照常在 future 里做即可。
     fn on_done(&self, stats: &HttpStats, err: Option<&Error>) -> BoxFuture<'_, Result<()>> {
-        // 证书剩余天数：直接给出可告警的数字，省得下游再算一遍。
-        // `tls_cert` 为 None（未启用 tls-info / 明文 HTTP）时 tracing 不输出该字段，
-        // 不给关闭 feature 的部署添噪音。
-        let tls_expires_in_days = stats
-            .tls_cert
-            .map(|cert| cert.expires_in_secs(timestamp()) / 86_400);
         info!(
             target: LOG_TARGET,
             service = self.service,
@@ -443,7 +409,6 @@ impl HttpInterceptor for CommonInterceptor {
             transfer = stats.transfer,
             serde = stats.serde,
             total = stats.total,
-            tls_expires_in_days,
             error = err.map(ToString::to_string),
         );
         Box::pin(async { Ok(()) })
@@ -473,34 +438,6 @@ fn should_retry_error(err: &reqwest::Error, idempotent: bool) -> bool {
 /// 是否因响应状态码重试：仅对幂等方法，且状态为 429 或 5xx。
 fn is_retryable_status(status: u16, idempotent: bool) -> bool {
     idempotent && (status == 429 || (500..=599).contains(&status))
-}
-
-/// 解析 DER 编码的证书取有效期；非法 DER 返回 `None`。
-///
-/// 与 [`extract_tls_cert`] 拆开是为了可测：`reqwest::tls::TlsInfo` 字段私有、
-/// 无公开构造函数，没法在单测里伪造一个带证书的 `Response`，但 DER 解析这段
-/// 可以拿真实证书直接验。
-#[cfg(feature = "tls-info")]
-fn parse_cert_validity(der: &[u8]) -> Option<TlsCertInfo> {
-    let (_, cert) = x509_parser::parse_x509_certificate(der).ok()?;
-    let validity = cert.validity();
-    Some(TlsCertInfo {
-        not_before: validity.not_before.timestamp(),
-        not_after: validity.not_after.timestamp(),
-    })
-}
-
-/// 从响应里取出对端证书有效期。
-///
-/// 全链路 best-effort：明文 HTTP（无 `TlsInfo`）、对端未送证书、DER 解析失败，
-/// 一律返回 `None`。证书信息是观测数据，任何环节出问题都不该影响业务请求的结果。
-#[cfg(feature = "tls-info")]
-fn extract_tls_cert(res: &reqwest::Response) -> Option<TlsCertInfo> {
-    let der = res
-        .extensions()
-        .get::<reqwest::tls::TlsInfo>()?
-        .peer_certificate()?;
-    parse_cert_validity(der)
 }
 
 /// SSRF 防护开启时是否应拦截该响应：3xx 一律拦截。
@@ -964,13 +901,6 @@ impl ClientBuilder {
                 }
                 builder = builder.resolve_to_addrs(&host, &addrs);
             }
-        }
-        // TLS 信息采集只在 `tls-info` feature 下开启：它会让 reqwest 把对端证书
-        // DER 复制进每个响应的 extensions，是每响应一次的堆分配。此前无条件开启
-        // 却从无人读取，纯属白付成本。
-        #[cfg(feature = "tls-info")]
-        {
-            builder = builder.tls_info(true);
         }
         // SSRF 防护开启时必须关掉自动跟随与系统代理：
         // - reqwest 默认最多跟 10 跳，跟随未经校验的 Location 等于绕过校验；
@@ -1496,12 +1426,6 @@ impl Client {
                     if let Some(remote_addr) = res.remote_addr() {
                         stats.remote_addr = remote_addr.to_string();
                     }
-                    // 在读 body 之前采集：证书信息挂在响应 extensions 上，
-                    // `res.bytes()` 会消费掉 res
-                    #[cfg(feature = "tls-info")]
-                    {
-                        stats.tls_cert = extract_tls_cert(&res);
-                    }
                     let status = res.status().as_u16();
                     // SSRF 防护开启时不跟随重定向（build() 已设 Policy::none，这里把
                     // 收到的 3xx 显式转成错误）。Location 截断并带进错误信息。
@@ -1998,38 +1922,6 @@ mod tests {
         assert!(is_retryable_status(429, true));
         assert!(!is_retryable_status(503, false));
         assert!(!is_retryable_status(404, true));
-    }
-
-    /// 证书剩余有效期：未过期为正、已过期为负。
-    #[test]
-    fn cert_expiry_is_signed_distance() {
-        let cert = TlsCertInfo {
-            not_before: 1_000,
-            not_after: 2_000,
-        };
-        assert_eq!(cert.expires_in_secs(1_500), 500);
-        assert_eq!(cert.expires_in_secs(2_000), 0);
-        assert_eq!(cert.expires_in_secs(2_600), -600, "已过期必须是负数");
-    }
-
-    /// 真实自签证书的 DER：有效期须与 openssl 生成时指定的固定日期一致。
-    /// fixture 用固定 notBefore/notAfter 生成，故本例不随时间漂移。
-    #[cfg(feature = "tls-info")]
-    #[test]
-    fn parse_cert_validity_reads_real_der() {
-        const DER: &[u8] = include_bytes!("../tests/fixtures/self_signed.der");
-        let cert = parse_cert_validity(DER).expect("自签证书应能解析");
-        // 2024-01-02T03:04:05Z / 2034-01-02T03:04:05Z
-        assert_eq!(cert.not_before, 1_704_164_645);
-        assert_eq!(cert.not_after, 2_019_783_845);
-    }
-
-    /// 非法 DER 不得 panic，只返回 None——证书信息是观测数据，坏了也不能影响请求。
-    #[cfg(feature = "tls-info")]
-    #[test]
-    fn parse_cert_validity_rejects_garbage() {
-        assert_eq!(parse_cert_validity(b"not a certificate"), None);
-        assert_eq!(parse_cert_validity(&[]), None);
     }
 
     /// SSRF 防护开启时 3xx 一律拦截；未开启则不干预（由 reqwest 自动跟随）。

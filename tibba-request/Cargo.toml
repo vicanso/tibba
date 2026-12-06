@@ -16,20 +16,10 @@ path = "src/lib.rs"
 
 [features]
 default = []
-# 采集对端 TLS 证书有效期到 `HttpStats.tls_cert`，用于证书临期告警。
-#
-# 默认关闭的两点代价：
-# 1. reqwest 的 `tls_info(true)` 会把对端证书 DER 复制进**每个**响应的 extensions，
-#    是每响应一次的堆分配；
-# 2. x509-parser 带约 8 个传递依赖（asn1-rs / der-parser / nom / oid-registry …）。
-# 只有真正要做证书监控的部署才值得付这两笔，故设为 opt-in。
-tls-info = ["dep:x509-parser"]
 # 启用流式响应与 SSE 行级读取器，供大模型等流式上游复用
 stream = ["reqwest/stream", "dep:futures"]
 # 为出站请求注入 W3C traceparent / tracestate（分布式追踪）
 otel = ["dep:opentelemetry", "dep:tracing-opentelemetry"]
-# 应用级邮件发送抽象（Resend HTTP API，复用本 crate 连接池与拦截器）
-email = []
 
 [dependencies]
 bytes = { workspace = true }
@@ -52,7 +42,6 @@ tracing = { workspace = true }
 opentelemetry = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 url = { workspace = true }
-x509-parser = { workspace = true, optional = true }
 
 [dev-dependencies]
 axum = { workspace = true, features = ["default"] }

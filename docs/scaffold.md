@@ -17,12 +17,11 @@
 ## 路径一：派生仓库
 
 ```bash
-./scripts/init-project.sh my-app ~/github            # 保留 default features（file + job + email）
-./scripts/init-project.sh my-app ~/github --minimal  # 将 default features 置为 []
+./scripts/init-project.sh my-app ~/github            # 复制仓库并按新项目名替换
 ./scripts/init-project.sh my-app ~/github --dry-run  # 预览替换内容
 ```
 
-脚本会复制整个仓库（排除 `target/`、`.git/`、`node_modules/`、`admin/dist/`），替换主应用 crate 名、`AppState` 服务名、tracing target 前缀、`*_WEB__` 配置前缀以及 `Dockerfile` / `entrypoint.sh` 二进制名，同时保持 `tibba-*` crate path 依赖不变。
+脚本会复制整个仓库（排除 `target/`、`.git/`），替换主应用 crate 名、`AppState` 服务名、tracing target 前缀、`*_WEB__` 配置前缀以及 `Dockerfile` / `entrypoint.sh` 二进制名，同时保持 `tibba-*` crate path 依赖不变。
 
 ---
 
@@ -40,32 +39,33 @@
 
 ### 3. 主应用模块骨架
 
-以 [src/main.rs](../src/main.rs) 为权威入口，当前应用层仅包含 7 个模块：
+以 [src/main.rs](../src/main.rs) 为权威入口，当前应用层包含 7 个模块目录/文件：
 
 | 模块 | 文件 | 职责 |
 |------|------|------|
-| `config` | [config.rs](../src/config.rs) | 同步加载内嵌 TOML 与 `*_WEB__` 环境变量，初始化密码 pepper / JWT / Session / OAuth 配置 |
+| `config` | [config.rs](../src/config.rs) | 同步加载内嵌 TOML 与 `*_WEB__` 环境变量，初始化密码 pepper 与 Session 配置 |
 | `metrics` | [metrics.rs](../src/metrics.rs) | 安装 Prometheus recorder 并提供 `/metrics` 端点 |
-| `i18n` | [i18n.rs](../src/i18n.rs) | 注册错误响应中英文译文目录 |
-| `app_ctx` | [app_ctx.rs](../src/app_ctx.rs) | 显式初始化 `AppCtx`（`AppState`、`PgPool` + 自动迁移、`RedisCache`、可选 `Storage` 与监控任务） |
-| `openapi` | [openapi.rs](../src/openapi.rs) | 聚合 `tibba_router::openapi()` 并在 dev/test 下挂载 Scalar API Reference UI |
-| `admin_web` | [admin_web.rs](../src/admin_web.rs) | 启用 `embed-admin` 时以 `rust-embed` 服务 `admin/dist/` SPA |
-| `router` | [router.rs](../src/router.rs) | 注册业务模型（`user` / `configuration` / `file`）、构建 readiness 探针并挂载路由树 |
+| `app_ctx` | [app_ctx.rs](../src/app_ctx.rs) | 显式初始化 `AppCtx`（`AppState`、`PgPool` + 自动迁移、`RedisCache`） |
+| `models` | [models/](../src/models/) | 应用级业务模型（精简版 `UserModel`，与 `users` 表对应，可自由扩展） |
+| `routers` | [routers/](../src/routers/) | 应用级业务路由（`/healthz`、`/readyz` 与 `/users/*` 登录防爆破/会话路由） |
+| `openapi` | [openapi.rs](../src/openapi.rs) | 聚合路由 OpenAPI 文档并在 dev/test 下挂载 Scalar API Reference UI |
+| `router` | [router.rs](../src/router.rs) | 构建 readiness 探针并挂载应用完整路由树 |
+
+生命周期钩子：业务模块可通过 `tibba_runtime::register_task` 注册启停钩子，[src/main.rs](../src/main.rs) 会在 DB/Redis 初始化后按序执行 `run_before_tasks()`，并在 HTTP 优雅排空后、连接池关闭前执行 `run_after_tasks()`。
 
 中间件栈统一通过 `tibba_middleware::apply_middleware_stack` 挂载，无需手写冗长的 `.layer(...)` 链。
 
-### 4. 配置、数据库与前端
+### 4. 配置与数据库
 
 - 默认配置项：[configs/default.toml](../configs/default.toml)
 - 环境变量覆盖与 `*_FILE` 密钥文件机制：[tibba-config README](../tibba-config/README.md)
 - 数据库初始 Schema：[migrations/20260101000000_init.sql](../migrations/20260101000000_init.sql)（启动时由 `sqlx::migrate!` 自动应用）
-- Admin SPA：[admin/](../admin/)（仅启用 `embed-admin` 时需要 `npm run build` 产出 `admin/dist/`）
 
 ### 5. 自检清单
 
 ```bash
-cargo clippy --all-targets --no-default-features -- --deny=warnings
-cargo clippy --all-targets --all-features -- --deny=warnings
+cargo clippy --workspace --all-targets --no-default-features -- --deny=warnings
+cargo clippy --workspace --all-targets --all-features -- --deny=warnings
 cargo test --workspace --all-features
 RUST_ENV=dev cargo run
 ```

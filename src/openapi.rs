@@ -46,7 +46,7 @@ const SCALAR_HTML: &str = r#"<!doctype html>
 ))]
 struct ApiDoc;
 
-/// 组装全局 OpenAPI 文档：根元数据 + `tibba_router` 文档片段。
+/// 组装全局 OpenAPI 文档：根元数据 + 应用路由文档片段。
 pub fn build_openapi(api_prefix: Option<&str>) -> utoipa::openapi::OpenApi {
     let mut doc = ApiDoc::openapi();
 
@@ -57,7 +57,8 @@ pub fn build_openapi(api_prefix: Option<&str>) -> utoipa::openapi::OpenApi {
         base.to_string()
     };
     doc.servers = Some(vec![ServerBuilder::new().url(url).build()]);
-    doc.merge(tibba_router::openapi());
+    doc.merge(crate::routers::common::openapi());
+    doc.merge(crate::routers::user::openapi());
     doc
 }
 
@@ -89,45 +90,13 @@ mod tests {
         let paths = &doc.paths.paths;
         assert!(paths.contains_key("/healthz"));
         assert!(paths.contains_key("/readyz"));
-        assert!(paths.contains_key("/commons/application"));
-        assert!(paths.contains_key("/commons/configs/{category}"));
-        assert!(paths.contains_key("/models/schema"));
-        assert!(paths.contains_key("/models/create"));
-        assert!(paths.contains_key("/rbac/overview"));
-        assert!(paths.contains_key("/audit-logs"));
+        assert!(paths.contains_key("/users/login/token"));
         assert!(paths.contains_key("/users/login"));
+        assert!(paths.contains_key("/users/me"));
+        assert!(paths.contains_key("/users/refresh"));
+        assert!(paths.contains_key("/users/register"));
+        assert!(paths.contains_key("/users/logout"));
+        assert!(paths.contains_key("/users/profile"));
         assert!(paths.contains_key("/users/password"));
-
-        #[cfg(feature = "file")]
-        {
-            assert!(paths.contains_key("/files/upload"));
-            assert!(paths.contains_key("/files/preview"));
-        }
-        #[cfg(feature = "job")]
-        {
-            assert!(paths.contains_key("/jobs/stats"));
-        }
-        #[cfg(feature = "email")]
-        {
-            assert!(paths.contains_key("/users/email/verify/request"));
-            assert!(paths.contains_key("/users/password/reset/request"));
-        }
-        #[cfg(feature = "totp")]
-        {
-            assert!(paths.contains_key("/users/login/mfa"));
-            assert!(paths.contains_key("/users/totp/enroll"));
-        }
-        #[cfg(feature = "sql-query")]
-        {
-            assert!(paths.contains_key("/queries/{group}/{name}"));
-            assert!(paths.contains_key("/sql-queries"));
-            assert!(paths.contains_key("/sql-queries/groups"));
-        }
-        #[cfg(feature = "app-auth")]
-        {
-            assert!(paths.contains_key("/apps"));
-            assert!(paths.contains_key("/apps/{id}/secret"));
-            assert!(paths.contains_key("/apps/{id}/rotate-secret"));
-        }
     }
 }

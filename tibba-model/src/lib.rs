@@ -25,55 +25,11 @@ pub fn format_datetime(datetime: PrimitiveDateTime) -> String {
         .unwrap_or_default()
 }
 
-/// 响应头是否允许由**数据**（文件元数据、按分组配置的响应头）设置。
-///
-/// 文件下载 / 预览会把库里的 `files.metadata` 与 `configurations` 中的响应头合并进
-/// 响应。此前不做任何过滤，而合并发生在安全相关头之后、且 `HeaderMap::extend` 对
-/// 同名头是替换语义，于是：
-///
-/// - 写一条 `Content-Type: text/html` + `Content-Disposition: inline`，任何人下载该
-///   文件都会在**应用同源**下渲染攻击者的 HTML——存储型 XSS；
-/// - `configurations` 的写权限（`model:configuration:write`）低于 Admin，持有它的人
-///   借此就能在超管浏览器里执行脚本、拿走超管会话，是一条提权路径；
-/// - `Set-Cookie` 还能直接给访问者种 cookie（会话固定）。
-///
-/// 规则是拒绝名单而非白名单：缓存控制、自定义 `x-*` 等头有正当用途，但凡是
-/// 决定**内容如何被解释**、**安全策略**、**连接与跳转**的头一律不许数据改写。
-#[must_use]
-pub fn is_data_overridable_response_header(name: &http::HeaderName) -> bool {
-    const DENY: &[&str] = &[
-        // 内容如何被解释
-        "content-type",
-        "content-disposition",
-        "content-encoding",
-        "content-length",
-        "content-range",
-        "x-content-type-options",
-        // 会话与跳转
-        "set-cookie",
-        "location",
-        "refresh",
-        // 安全策略
-        "content-security-policy",
-        "content-security-policy-report-only",
-        "strict-transport-security",
-        "x-frame-options",
-        "x-xss-protection",
-        "referrer-policy",
-        "permissions-policy",
-        "cross-origin-opener-policy",
-        "cross-origin-embedder-policy",
-        "cross-origin-resource-policy",
-        // 连接层（hop-by-hop），由服务端自己管理
-        "connection",
-        "keep-alive",
-        "transfer-encoding",
-        "upgrade",
-        "trailer",
-        "te",
-    ];
-    let name = name.as_str();
-    !(DENY.contains(&name) || name.starts_with("access-control-") || name.starts_with("proxy-"))
+/// 通用记录启用/禁用状态枚举（与库中 `status SMALLINT` 约定一致）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Disabled = 0,
+    Enabled = 1,
 }
 
 /// 返回当前 UTC 时刻的 `PrimitiveDateTime`，用于与 SQL 端 timestamp 类型比较。
@@ -115,8 +71,6 @@ pub enum Error {
     /// 写错了字段，后者是数据本身坏了（或 schema 改了没迁移），处理方式截然不同。
     #[snafu(display("decode stored json: {source}"))]
     StoredJson { source: serde_json::Error },
-    #[snafu(display("Not supported function: {}", name))]
-    NotSupported { name: String },
     #[snafu(display("Not found"))]
     NotFound,
     #[snafu(display("Invalid datetime: {value}"))]
@@ -124,12 +78,6 @@ pub enum Error {
     /// 请求字段或业务范围校验失败（→ 400）。
     #[snafu(display("{message}"))]
     Validation { message: String },
-    #[snafu(display("Insufficient balance"))]
-    InsufficientBalance,
-    #[snafu(display("{message}"))]
-    InvalidAmount { message: String },
-    #[snafu(display("{source}"))]
-    Crypto { source: tibba_crypto::Error },
 }
 
 /// 将外部 `u64` 主键安全转换为 Postgres `BIGINT`（`i64`），溢出 `i64::MAX` 时返回 400 校验错误。
@@ -152,13 +100,6 @@ impl From<Error> for BaseError {
                 .with_sub_category("stored_json")
                 .with_status(500)
                 .with_exception(true),
-            // 通用 model 路由把 CRUD 暴露给客户端，某个 model 不支持某操作是
-            // 请求方的问题：405，而非「500 + 告警」
-            Error::NotSupported { name } => {
-                BaseError::new(format!("Not supported function: {name}"))
-                    .with_sub_category("not_supported")
-                    .with_status(405)
-            }
             Error::NotFound => BaseError::new("Not found")
                 .with_sub_category("not_found")
                 .with_status(404),
@@ -171,14 +112,6 @@ impl From<Error> for BaseError {
             Error::Validation { message } => BaseError::new(message)
                 .with_sub_category("validation")
                 .with_status(400),
-            Error::InsufficientBalance => BaseError::new("Insufficient balance")
-                .with_sub_category("insufficient_balance")
-                .with_status(402),
-            Error::InvalidAmount { message } => BaseError::new(message)
-                .with_sub_category("invalid_amount")
-                .with_status(400),
-            // 复用 tibba_crypto 的转换（保留 argon2 sub_category / 状态），外层再归类到 model
-            Error::Crypto { source } => BaseError::from(source),
         };
         err.with_category("model")
     }
@@ -266,31 +199,13 @@ fn sqlx_error(source: sqlx::Error) -> BaseError {
         .with_exception(true)
 }
 
-mod api_key;
-mod audit_log;
-mod configuration;
-mod file;
 #[cfg(feature = "job")]
 pub mod job;
 mod model;
-mod permission;
-mod role_permission;
-mod schema;
 pub mod sql;
-mod user;
-mod user_oauth_link;
 
-pub use api_key::*;
-pub use audit_log::*;
-pub use configuration::*;
-pub use file::*;
 pub use model::*;
-pub use permission::*;
-pub use role_permission::*;
-pub use schema::*;
 pub use sql::ping_db;
-pub use user::*;
-pub use user_oauth_link::*;
 
 #[cfg(test)]
 mod tests {
@@ -431,33 +346,6 @@ mod error_mapping_tests {
     }
 
     #[test]
-    fn protected_response_headers_cannot_be_set_by_data() {
-        use http::HeaderName;
-        let ok = |n: &'static str| is_data_overridable_response_header(&HeaderName::from_static(n));
-        for denied in [
-            "content-type",
-            "content-disposition",
-            "set-cookie",
-            "location",
-            "content-security-policy",
-            "x-frame-options",
-            "access-control-allow-origin",
-            "transfer-encoding",
-        ] {
-            assert!(!ok(denied), "{denied} 不得由数据覆盖");
-        }
-        for allowed in [
-            "cache-control",
-            "expires",
-            "etag",
-            "content-language",
-            "x-custom-tag",
-        ] {
-            assert!(ok(allowed), "{allowed} 应允许");
-        }
-    }
-
-    #[test]
     fn row_not_found_is_404() {
         let err = BaseError::from(Error::Sqlx {
             source: sqlx::Error::RowNotFound,
@@ -480,15 +368,8 @@ mod error_mapping_tests {
     }
 
     #[test]
-    fn not_found_not_supported_and_datetime_status() {
+    fn not_found_and_datetime_status() {
         assert_eq!(BaseError::from(Error::NotFound).status(), 404);
-        assert_eq!(
-            BaseError::from(Error::NotSupported {
-                name: "insert".to_string()
-            })
-            .status(),
-            405
-        );
         assert_eq!(
             BaseError::from(Error::InvalidDatetime {
                 value: "x".to_string()

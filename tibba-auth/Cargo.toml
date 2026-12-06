@@ -8,7 +8,7 @@ homepage.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 keywords = ["tibba", "auth", "session", "rbac"]
-description = "authentication and authorization for tibba (session, rbac, jwt, totp, oauth)"
+description = "Cookie + Redis session and role/permission guards for tibba"
 
 [lib]
 name = "tibba_auth"
@@ -16,46 +16,20 @@ path = "src/lib.rs"
 
 [features]
 default = []
-jwt = ["dep:humantime-serde", "dep:jsonwebtoken"]
-totp = [
-    "dep:base64",
-    "dep:hmac",
-    "dep:rand",
-    "dep:sha1",
-    "dep:sha2",
-    "dep:subtle",
-    "dep:tibba-crypto",
-    "dep:zeroize",
-]
-oauth = ["dep:http", "dep:serde_json", "dep:tibba-request", "dep:urlencoding"]
 
 [dependencies]
 axum = { workspace = true, features = ["default"] }
 axum-extra = { workspace = true }
-base64 = { workspace = true, optional = true }
 cookie = { workspace = true }
-hmac = { workspace = true, optional = true }
-http = { workspace = true, optional = true }
-humantime-serde = { workspace = true, optional = true }
-jsonwebtoken = { workspace = true, optional = true }
-rand = { workspace = true, optional = true }
 scopeguard = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true, optional = true }
-sha1 = { workspace = true, optional = true }
-sha2 = { workspace = true, optional = true }
 snafu = { workspace = true }
-subtle = { workspace = true, optional = true }
 tibba-cache = { workspace = true }
-tibba-crypto = { workspace = true, optional = true }
 tibba-error = { workspace = true }
-tibba-request = { workspace = true, optional = true }
 tibba-runtime = { workspace = true }
 tibba-util = { workspace = true }
 time = { workspace = true }
 tracing = { workspace = true }
-urlencoding = { workspace = true, optional = true }
-zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 http = { workspace = true }
@@ -64,9 +38,6 @@ pretty_assertions = { workspace = true }
 tibba-config = { workspace = true }
 tokio = { workspace = true }
 tower = { workspace = true }
-
-[package.metadata.cargo-machete]
-ignored = ["humantime-serde"]
 
 [lints]
 workspace = true

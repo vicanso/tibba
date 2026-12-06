@@ -14,21 +14,11 @@
 
 //! tibba-auth
 //!
-//! 统一认证与授权 crate：默认提供 Session + Cookie（含 Redis 存储）与 RBAC 路由中间件，
-//! 并通过 feature 按需开启可选认证能力：
-//!
-//! - `jwt`：HS256 Access Token + Redis 不透明 Refresh Token 认证路径
-//! - `totp`：RFC 6238 TOTP 两步验证核心与密钥落库加密
-//! - `oauth`：第三方 OAuth2 提供商客户端（GitHub、Google）
+//! 统一认证与授权 crate：提供基于签名 Cookie + Redis 存储的 Session 会话管理，
+//! 以及基于角色和通配符权限码的路由提取器与中间件。
 
-#[cfg(feature = "jwt")]
-pub mod jwt;
-#[cfg(feature = "oauth")]
-pub mod oauth;
 pub mod rbac;
 pub mod session;
-#[cfg(feature = "totp")]
-pub mod totp;
 
 pub use rbac::require_permission;
 pub use session::{

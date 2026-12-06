@@ -117,8 +117,6 @@ pub enum Error {
     #[snafu(display("invalid redis uri: {message}"))]
     InvalidUri { message: String },
     #[snafu(display("{source}"))]
-    Compression { source: tibba_util::Error },
-    #[snafu(display("{source}"))]
     SerdeJson { source: serde_json::Error },
     #[snafu(display("category: {category}, {source}"))]
     Url {
@@ -365,9 +363,6 @@ impl From<Error> for BaseError {
             Error::InvalidUri { message } => BaseError::new(message)
                 .with_sub_category("invalid_uri")
                 .with_status(500)
-                .with_exception(true),
-            Error::Compression { source } => BaseError::new(source)
-                .with_sub_category("compression")
                 .with_exception(true),
             Error::SerdeJson { source } => BaseError::new(source)
                 .with_sub_category("serde_json")
