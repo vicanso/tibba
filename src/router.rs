@@ -15,16 +15,18 @@
 //! 主应用 HTTP 路由装配。
 
 use crate::app_ctx::AppCtx;
-use crate::config::must_get_basic_config;
+use crate::config::{RateLimitConfig, must_get_basic_config, must_get_rate_limit_config};
 use crate::metrics::metrics_handler;
 use crate::routers::app::{AppRouterParams, new_app_router};
 use crate::routers::common::{CommonRouterParams, ReadinessCheck, new_common_router};
 use crate::routers::user::{UserRouterParams, new_user_router};
 use axum::Router;
+use axum::middleware::from_fn_with_state;
 use axum::routing::get;
 use std::sync::Arc;
+use std::time::Duration;
 use tibba_error::Error;
-use tibba_middleware::csrf_token;
+use tibba_middleware::{RedisRateLimit, csrf_token, redis_rate_limit};
 use tibba_model::ping_db;
 
 type Result<T> = std::result::Result<T, Error>;
@@ -33,6 +35,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct RouterParams<'a> {
     pub secret: &'a str,
     pub prefix: Option<&'a str>,
+    pub rate_limit: RateLimitConfig,
 }
 
 /// 按显式参数组装完整 HTTP 路由树。
@@ -53,6 +56,10 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
     let common_router = new_common_router(CommonRouterParams::new(state).with_readiness(readiness));
     let app_router = new_app_router(AppRouterParams::new(params.secret, pool, cache));
     let user_router = new_user_router(UserRouterParams::new(params.secret, pool, cache));
+    let api_rate_limit = RedisRateLimit::new(cache, "api", Duration::from_secs(60))
+        .with_user_max(params.rate_limit.user)
+        .with_app_max(params.rate_limit.app)
+        .with_anonymous_max(params.rate_limit.anonymous);
 
     // API 路由挂在可配置的 prefix 下（如 /api）
     let api_router = Router::new()
@@ -61,7 +68,8 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
         .route("/csrf/token", get(csrf_token))
         .nest("/apps", app_router)
         .nest("/users", user_router)
-        .merge(common_router);
+        .merge(common_router)
+        .layer(from_fn_with_state(api_rate_limit, redis_rate_limit));
 
     let app = if let Some(prefix) = params.prefix {
         Router::new().nest(prefix, api_router)
@@ -81,6 +89,7 @@ pub fn new_router(ctx: &AppCtx) -> Result<Router> {
         RouterParams {
             secret: &basic_config.secret,
             prefix: basic_config.prefix.as_deref(),
+            rate_limit: must_get_rate_limit_config(),
         },
     )
 }

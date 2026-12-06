@@ -28,6 +28,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tibba::app_ctx::AppCtx;
+use tibba::config::RateLimitConfig;
 use tibba::models::app::build_app_auth_state;
 use tibba::models::user::{ROLE_ADMIN, UserModel};
 use tibba::router::{RouterParams, new_router_with_params};
@@ -79,6 +80,7 @@ async fn spawn_test_server(pool: PgPool) -> (String, TestApp, String) {
         RouterParams {
             secret: TEST_SECRET,
             prefix: Some("/api"),
+            rate_limit: RateLimitConfig::default(),
         },
     )
     .expect("build router");

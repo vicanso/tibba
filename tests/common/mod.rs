@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tibba::app_ctx::AppCtx;
+use tibba::config::RateLimitConfig;
 use tibba::router::{RouterParams, new_router_with_params};
 use tibba_auth::SessionParams;
 use tibba_cache::{RedisCache, RedisClient, new_redis_client};
@@ -86,6 +87,10 @@ pub struct TestApp {
 
 impl TestApp {
     pub async fn new(pool: PgPool) -> Self {
+        Self::new_with_rate_limit(pool, RateLimitConfig::default()).await
+    }
+
+    pub async fn new_with_rate_limit(pool: PgPool, rate_limit: RateLimitConfig) -> Self {
         let prefix = format!("test:{}:", uuid());
         let cache = RedisCache::new(new_test_redis_client()).with_prefix(prefix);
         cache.ping().await.unwrap_or_else(|err| {
@@ -106,6 +111,7 @@ impl TestApp {
             RouterParams {
                 secret: TEST_SECRET,
                 prefix: Some("/api"),
+                rate_limit,
             },
         )
         .expect("build test router");

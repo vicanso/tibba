@@ -33,6 +33,12 @@ cookie = "tibba_web"
 # session ttl
 ttl = "7d"
 
+# 主体维度 API 限流（每分钟请求数，0 表示不限制）
+[rate_limit]
+user = 600
+app = 1200
+anonymous = 120
+
 # OTLP 分布式追踪导出（需启用 otel feature）。
 # 配置走 **OTel SDK 标准环境变量**（避免 init_logger 和 config 加载的时序耦合）：
 #   OTEL_EXPORTER_OTLP_ENDPOINT   collector 地址，如 http://otel-collector:4318

@@ -186,6 +186,57 @@ impl BasicConfig {
     }
 }
 
+fn default_user_rate_limit() -> i64 {
+    600
+}
+
+fn default_app_rate_limit() -> i64 {
+    1200
+}
+
+fn default_anonymous_rate_limit() -> i64 {
+    120
+}
+
+/// API 主体维度限流配置（每分钟请求数，0 表示不限制）。
+#[derive(Debug, Clone, Copy, Deserialize, Validate)]
+pub struct RateLimitConfig {
+    #[serde(default = "default_user_rate_limit")]
+    #[validate(range(min = 0))]
+    pub user: i64,
+    #[serde(default = "default_app_rate_limit")]
+    #[validate(range(min = 0))]
+    pub app: i64,
+    #[serde(default = "default_anonymous_rate_limit")]
+    #[validate(range(min = 0))]
+    pub anonymous: i64,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            user: default_user_rate_limit(),
+            app: default_app_rate_limit(),
+            anonymous: default_anonymous_rate_limit(),
+        }
+    }
+}
+
+static RATE_LIMIT_CONFIG: OnceLock<RateLimitConfig> = OnceLock::new();
+
+fn new_rate_limit_config(config: &Config) -> Result<RateLimitConfig> {
+    let rate_limit = config.try_deserialize::<RateLimitConfig>()?;
+    rate_limit.validate().map_err(config_error)?;
+    Ok(rate_limit)
+}
+
+/// 返回全局初始化的 `[rate_limit]` 配置；测试或配置加载前未初始化时返回 panic。
+pub fn must_get_rate_limit_config() -> RateLimitConfig {
+    *RATE_LIMIT_CONFIG
+        .get()
+        .unwrap_or_else(|| panic!("rate_limit config not initialized"))
+}
+
 static BASIC_CONFIG: OnceLock<BasicConfig> = OnceLock::new();
 
 fn validate_trusted_proxies(proxies: &[String]) -> std::result::Result<(), ValidationError> {
@@ -329,6 +380,11 @@ pub fn init_config() -> Result<()> {
     SESSION_CONFIG
         .set(session_config)
         .map_err(|_| config_error("session config init failed"))?;
+
+    let rate_limit_config = new_rate_limit_config(&app_config.sub_config("rate_limit"))?;
+    RATE_LIMIT_CONFIG
+        .set(rate_limit_config)
+        .map_err(|_| config_error("rate_limit config init failed"))?;
 
     Ok(())
 }

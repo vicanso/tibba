@@ -31,8 +31,8 @@
 //! 1. 客户端在 POST/PUT/PATCH/DELETE 请求里传 `Idempotency-Key: <uuid>` header
 //!    - 缺失 → 不强制，直通
 //!    - 存在但为空、含空白/控制字符或长度 > 128 → 返回 400
-//! 2. scope：`user_id` / `account` / 脱敏认证指纹 / 客户端 IP，再拼接 HTTP Method 与 URI Path 哈希，
-//!    防止同 key 跨用户或跨路由撞缓存
+//! 2. scope：`Principal::scope_key()`（`user:<id>` / `app:<app_id>`），无主体回退 `ip:<ClientIp>`，
+//!    再拼接 HTTP Method 与 URI Path 哈希，防止同 key 跨主体或跨路由撞缓存
 //! 3. 并发锁：缓存未命中时申请短 TTL 分布式锁（`lock_with_token`），并发重复请求返回 409 Conflict
 //! 4. 未命中 → 执行 handler；2xx / 4xx（不含 5xx、不含 `Set-Cookie`）且体积 ≤ 1MB 的响应
 //!    记录 `status` + `Content-Type` + `body` 缓存 24h
@@ -41,17 +41,17 @@
 use crate::{Error, LOG_TARGET, fnv1a_64, resolve_client_ip};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
+use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::time::Duration;
-use tibba_auth::Session;
+use tibba_auth::Principal;
 use tibba_cache::RedisCache;
 use tibba_error::Error as BaseError;
-use tibba_runtime::CTX;
 use tracing::{debug, warn};
 
 type Result<T, E = BaseError> = std::result::Result<T, E>;
@@ -60,7 +60,6 @@ type Result<T, E = BaseError> = std::result::Result<T, E>;
 pub const IDEMPOTENCY_HEADER: HeaderName = HeaderName::from_static("idempotency-key");
 /// 服务端在重放响应里附带的提示头，便于客户端排障 / 监控感知重放比例。
 pub const REPLAY_HEADER: HeaderName = HeaderName::from_static("x-idempotency-replay");
-const API_KEY_HEADER_NAME: &str = "x-api-key";
 const REDIS_PREFIX: &str = "idempotency:";
 const CACHE_TTL_SECS: u64 = 24 * 60 * 60;
 const LOCK_TTL_SECS: u64 = 30;
@@ -106,7 +105,9 @@ pub async fn idempotency(
         return Ok(next.run(req).await);
     };
 
-    let scope = extract_scope(&req);
+    let (mut parts, body) = req.into_parts();
+    let scope = resolve_scope(&mut parts).await?;
+    let req = Request::from_parts(parts, body);
     let cache_key = build_cache_key(&scope, req.method(), req.uri().path(), &key);
     let lock_key = format!("{cache_key}:lock");
 
@@ -236,33 +237,19 @@ fn extract_key(headers: &HeaderMap) -> Result<Option<String>> {
     Ok(Some(s.to_string()))
 }
 
-/// 取调用方作用域：Session user_id → CTX account → 显式凭据/Cookie 哈希指纹 → 客户端 IP → anon。
-fn extract_scope(req: &Request) -> String {
-    if let Some(session) = req.extensions().get::<Session>()
-        && session.is_login()
-    {
-        return format!("u:{}", session.get_user_id());
+/// 取调用方作用域：`Principal::scope_key()`（`user:<id>` / `app:<app_id>`），无主体回退 `ip:<ClientIp>`。
+async fn resolve_scope(parts: &mut Parts) -> Result<String> {
+    if let Some(principal) = Principal::try_from_parts(parts).await? {
+        return Ok(principal.scope_key());
     }
-    if let Ok(acc) = CTX.try_with(|ctx| ctx.get_account())
-        && !acc.is_empty()
-    {
-        return format!("a:{acc}");
-    }
-    for header in [AUTHORIZATION.as_str(), API_KEY_HEADER_NAME, COOKIE.as_str()] {
-        if let Some(val) = req.headers().get(header).and_then(|v| v.to_str().ok())
-            && !val.trim().is_empty()
-        {
-            return format!("c:{:016x}", fnv1a_64(val.as_bytes()));
-        }
-    }
-    let peer_ip = req
-        .extensions()
+    let peer_ip = parts
+        .extensions
         .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(addr)| addr.ip());
-    if let Some(ip) = resolve_client_ip(peer_ip, req.headers()) {
-        return format!("ip:{:016x}", fnv1a_64(ip.to_string().as_bytes()));
+    if let Some(ip) = resolve_client_ip(peer_ip, &parts.headers) {
+        return Ok(format!("ip:{ip}"));
     }
-    "anon".to_string()
+    Ok("anon".to_string())
 }
 
 /// 用缓存的 status + Content-Type + body 重建响应，并附 `X-Idempotency-Replay: 1` 提示头。
@@ -308,17 +295,49 @@ mod tests {
         );
     }
 
-    #[test]
-    fn scope_hashes_credentials_and_key_isolates_method_and_path() {
-        let req = Request::builder()
+    #[tokio::test]
+    async fn scope_uses_principal_or_client_ip_and_key_isolates_method_and_path() {
+        use axum_extra::extract::cookie::Key;
+        use std::sync::Arc;
+        use tibba_auth::{AppPrincipal, Session, SessionParams};
+        use tibba_cache::new_redis_client;
+        use tibba_config::Config;
+
+        let cfg = Config::builder()
+            .add_toml("uri = \"redis://127.0.0.1:6379\"")
+            .build()
+            .expect("config");
+        let client = Box::leak(Box::new(new_redis_client(&cfg).expect("redis")));
+        let cache: &'static RedisCache = Box::leak(Box::new(RedisCache::new(client)));
+        let params = Arc::new(SessionParams::new(Key::from(&[0u8; 64])));
+
+        // 1. 应用主体优先使用 app:<app_id>
+        let mut req = Request::builder()
             .method(Method::POST)
             .uri("/v1/pay")
-            .header(AUTHORIZATION, "Bearer super_secret_tok")
             .body(Body::empty())
             .expect("req");
-        let scope = extract_scope(&req);
-        assert!(scope.starts_with("c:"), "{scope}");
-        assert!(!scope.contains("super_secret_tok"));
+        req.extensions_mut()
+            .insert(AppPrincipal::new("app_demo01", vec![]));
+        let (mut parts, _) = req.into_parts();
+        let scope = resolve_scope(&mut parts).await.expect("app scope");
+        assert_eq!(scope, "app:app_demo01");
+
+        // 2. 匿名请求回退为 ip:<ClientIp>
+        let mut anon_req = Request::builder()
+            .method(Method::POST)
+            .uri("/v1/pay")
+            .body(Body::empty())
+            .expect("req");
+        anon_req
+            .extensions_mut()
+            .insert(Session::new(cache, params));
+        anon_req
+            .extensions_mut()
+            .insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 8080))));
+        let (mut anon_parts, _) = anon_req.into_parts();
+        let anon_scope = resolve_scope(&mut anon_parts).await.expect("ip scope");
+        assert_eq!(anon_scope, "ip:127.0.0.1");
 
         let k1 = build_cache_key(&scope, &Method::POST, "/v1/pay", "same-key");
         let k2 = build_cache_key(&scope, &Method::PUT, "/v1/pay", "same-key");
