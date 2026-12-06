@@ -14,6 +14,7 @@
 
 //! 应用层 HTTP 路由模块（探针与用户会话）。
 
+pub mod admin;
 pub mod app;
 pub mod common;
 mod login_guard;

@@ -58,6 +58,7 @@ pub fn build_openapi(api_prefix: Option<&str>) -> utoipa::openapi::OpenApi {
     };
     doc.servers = Some(vec![ServerBuilder::new().url(url).build()]);
     doc.merge(crate::routers::common::openapi());
+    doc.merge(crate::routers::admin::openapi());
     doc.merge(crate::routers::app::openapi());
     doc.merge(crate::routers::note::openapi());
     doc.merge(crate::routers::user::openapi());
@@ -100,5 +101,21 @@ mod tests {
         assert!(paths.contains_key("/users/logout"));
         assert!(paths.contains_key("/users/profile"));
         assert!(paths.contains_key("/users/password"));
+        assert!(paths.contains_key("/admin/users"));
+        assert!(paths.contains_key("/admin/users/{id}"));
+        assert!(paths.contains_key("/admin/users/{id}/status"));
+        assert!(paths.contains_key("/admin/users/{id}/roles"));
+        assert!(paths.contains_key("/admin/users/{id}/sessions"));
+        assert!(paths.contains_key("/admin/jobs/stats"));
+        assert!(paths.contains_key("/admin/jobs/dead"));
+        assert!(paths.contains_key("/admin/jobs/dead/{id}/retry"));
+        assert!(paths.contains_key("/admin/jobs/dead/{id}"));
+
+        let json = serde_json::to_value(&doc).expect("serialize openapi");
+        let props = json["components"]["schemas"]["AdminUserInfo"]["properties"]
+            .as_object()
+            .expect("AdminUserInfo properties");
+        assert!(props.contains_key("account"));
+        assert!(!props.contains_key("password"));
     }
 }

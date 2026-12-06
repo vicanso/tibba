@@ -13,7 +13,7 @@ HTTP 中间件栈（tibba_middleware::apply_middleware_stack + router 层）
   → app_auth → session → validate_csrf → [http_cache] → redis_rate_limit
        ↓
   Router（src/router.rs → src/routers/*）
-  /healthz · /readyz · /apps/* · /notes/* · /users/* · /metrics · /csrf/token
+  /healthz · /readyz · /admin/* · /apps/* · /notes/* · /users/* · /metrics · /csrf/token
        ↓
   AppCtx（src/app_ctx.rs::init 显式初始化：state · pool · cache）
        ↓
@@ -89,6 +89,7 @@ cargo test --workspace --all-features
 - 存活探针：`GET /api/healthz`
 - 就绪探针：`GET /api/readyz`（探测 DB / Redis）
 - 用户会话：`GET /api/users/login/challenge` · `POST /api/users/login`（支持 `transport: "cookie" | "bearer"`）· `POST /api/users/register` · `GET /api/users/me` · `PATCH /api/users/refresh` · `PATCH /api/users/profile` · `PATCH /api/users/password` · `DELETE /api/users/logout`
+- 系统管理（仅用户主体）：`GET /api/admin/users` · `GET /api/admin/users/{id}` · `PATCH /api/admin/users/{id}/status` · `PUT /api/admin/users/{id}/roles` · `DELETE /api/admin/users/{id}/sessions` · `GET /api/admin/jobs/stats` · `GET /api/admin/jobs/dead` · `POST /api/admin/jobs/dead/{id}/retry` · `DELETE /api/admin/jobs/dead/{id}`
 - 应用凭证管理（仅用户主体）：`POST /api/apps` · `GET /api/apps` · `GET /api/apps/{app_id}` · `PATCH /api/apps/{app_id}` · `POST /api/apps/{app_id}/secret` · `DELETE /api/apps/{app_id}`
 - 示例业务资源 `Note`（支持 User 与 App 主体，演示幂等与事务性入队）：`GET /api/notes` · `GET /api/notes/{id}` · `POST /api/notes` · `PATCH /api/notes/{id}` · `DELETE /api/notes/{id}`
 - CSRF 令牌：`GET /api/csrf/token`

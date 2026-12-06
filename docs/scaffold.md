@@ -38,7 +38,7 @@
 | `app_ctx` | [app_ctx.rs](../src/app_ctx.rs) | 显式初始化 `AppCtx`（`AppState`、`PgPool` + 自动迁移、`RedisCache`） |
 | `jobs` | [jobs.rs](../src/jobs.rs) | 注册异步任务处理器（如 `note_created`）与集群单例定时任务（软删清理、死信监控） |
 | `models` | [models/](../src/models/) | 应用级数据模型（`UserModel`、`AppModel`、`Note` 示例） |
-| `routers` | [routers/](../src/routers/) | 业务路由（`/healthz`、`/readyz`、`/users/*`、`/apps/*`、`/notes/*`） |
+| `routers` | [routers/](../src/routers/) | 业务路由（`/healthz`、`/readyz`、`/admin/*`、`/users/*`、`/apps/*`、`/notes/*`） |
 | `openapi` | [openapi.rs](../src/openapi.rs) | 聚合路由 OpenAPI 文档并在 dev/test 下挂载 Scalar API Reference UI |
 | `router` | [router.rs](../src/router.rs) | 构建 readiness 探针、主体限流并组装完整 API 路由树 |
 

@@ -16,19 +16,30 @@
 
 use serde::{Deserialize, Serialize};
 use snafu::{ResultExt, Snafu};
-use sqlx::FromRow;
 use sqlx::types::Json;
-use sqlx::{Pool, Postgres};
+use sqlx::{FromRow, Pool, Postgres, QueryBuilder};
+use std::collections::HashSet;
 use std::fmt;
 use tibba_error::Error as BaseError;
-use tibba_model::{Status, checked_db_id, ensure_affected, format_datetime};
+use tibba_model::{
+    ACTIVE_WHERE, ModelListParams, Status, checked_db_id, ensure_affected, escape_like,
+    format_datetime,
+};
 use time::PrimitiveDateTime;
 
-/// 管理员角色名（供派生项目路由权限判断按需引用）。
-#[allow(dead_code)]
+/// 管理员角色名。
 pub const ROLE_ADMIN: &str = "admin";
 /// 超级管理员角色名。
 pub const ROLE_SUPER_ADMIN: &str = "su";
+
+const USER_ORDERABLE_COLUMNS: &[&str] = &[
+    "id",
+    "created",
+    "modified",
+    "account",
+    "status",
+    "last_login_at",
+];
 
 const ERROR_CATEGORY: &str = "user_model";
 
@@ -116,6 +127,14 @@ impl User {
     pub fn is_enabled(&self) -> bool {
         self.status == Status::Enabled as i16
     }
+
+    /// 判断用户是否持有指定角色。
+    #[must_use]
+    pub fn has_role(&self, role: &str) -> bool {
+        self.roles
+            .as_ref()
+            .is_some_and(|roles| roles.iter().any(|r| r == role))
+    }
 }
 
 impl From<UserSchema> for User {
@@ -156,6 +175,44 @@ fn is_valid_role_or_group_item(s: &str) -> bool {
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':' | b'*'))
+}
+
+fn is_valid_assignable_role(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s != ROLE_SUPER_ADMIN
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+fn validate_status(status: i16) -> Result<()> {
+    if status != Status::Disabled as i16 && status != Status::Enabled as i16 {
+        return Err(Error::Validation {
+            message: format!("invalid user status: {status}"),
+        });
+    }
+    Ok(())
+}
+
+fn push_user_list_filters(
+    qb: &mut QueryBuilder<Postgres>,
+    status: Option<i16>,
+    keyword_pattern: Option<&str>,
+) {
+    qb.push(ACTIVE_WHERE);
+    if let Some(st) = status {
+        qb.push(" AND status = ");
+        qb.push_bind(st);
+    }
+    if let Some(pattern) = keyword_pattern {
+        qb.push(" AND (account ILIKE ");
+        qb.push_bind(pattern.to_string());
+        qb.push(r#" ESCAPE '\' OR COALESCE(nickname, '') ILIKE "#);
+        qb.push_bind(pattern.to_string());
+        qb.push(r#" ESCAPE '\' OR email ILIKE "#);
+        qb.push_bind(pattern.to_string());
+        qb.push(r#" ESCAPE '\')"#);
+    }
 }
 
 fn is_valid_email_str(s: &str) -> bool {
@@ -208,13 +265,8 @@ impl UserUpdateParams {
                 message: "invalid email address".to_string(),
             });
         }
-        if let Some(status) = self.status
-            && status != Status::Disabled as i16
-            && status != Status::Enabled as i16
-        {
-            return Err(Error::Validation {
-                message: format!("invalid user status: {status}"),
-            });
+        if let Some(status) = self.status {
+            validate_status(status)?;
         }
         if let Some(roles) = &self.roles
             && (roles.len() > 32 || !roles.iter().all(|r| is_valid_role_or_group_item(r)))
@@ -357,6 +409,90 @@ impl UserModel {
         .context(SqlxSnafu)?;
         ensure_affected(&result).context(ModelSnafu)
     }
+
+    /// 分页查询未软删除用户列表及总数。
+    pub async fn list_and_count(
+        &self,
+        pool: &Pool<Postgres>,
+        params: &ModelListParams,
+        status: Option<i16>,
+    ) -> Result<(Vec<User>, i64)> {
+        if let Some(st) = status {
+            validate_status(st)?;
+        }
+        let keyword_pattern = params
+            .keyword
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|kw| format!("%{}%", escape_like(kw)));
+
+        let mut count_qb = QueryBuilder::<Postgres>::new("SELECT COUNT(*)::BIGINT FROM users");
+        push_user_list_filters(&mut count_qb, status, keyword_pattern.as_deref());
+        let count: i64 = count_qb
+            .build_query_scalar()
+            .fetch_one(pool)
+            .await
+            .context(SqlxSnafu)?;
+
+        let mut list_qb = QueryBuilder::<Postgres>::new("SELECT * FROM users");
+        push_user_list_filters(&mut list_qb, status, keyword_pattern.as_deref());
+        params.push_pagination(&mut list_qb, USER_ORDERABLE_COLUMNS);
+
+        let rows: Vec<UserSchema> = list_qb
+            .build_query_as()
+            .fetch_all(pool)
+            .await
+            .context(SqlxSnafu)?;
+        Ok((rows.into_iter().map(User::from).collect(), count))
+    }
+
+    /// 更新指定用户的启用/禁用状态（禁止修改超级管理员账号）。
+    pub async fn update_status(&self, pool: &Pool<Postgres>, id: u64, status: i16) -> Result<()> {
+        validate_status(status)?;
+        let id = checked_db_id(id).context(ModelSnafu)?;
+        let result = sqlx::query(
+            r#"UPDATE users SET status = $1, modified = NOW()
+               WHERE id = $2 AND deleted_at IS NULL
+                 AND NOT roles @> jsonb_build_array($3::text)"#,
+        )
+        .bind(status)
+        .bind(id)
+        .bind(ROLE_SUPER_ADMIN)
+        .execute(pool)
+        .await
+        .context(SqlxSnafu)?;
+        ensure_affected(&result).context(ModelSnafu)
+    }
+
+    /// 全量设置指定用户的角色列表（去重，禁止授予或修改超级管理员）。
+    pub async fn set_roles(&self, pool: &Pool<Postgres>, id: u64, roles: &[String]) -> Result<()> {
+        if roles.len() > 32 || !roles.iter().all(|r| is_valid_assignable_role(r)) {
+            return Err(Error::Validation {
+                message: "invalid roles list".to_string(),
+            });
+        }
+        let mut seen = HashSet::with_capacity(roles.len());
+        let mut deduped = Vec::with_capacity(roles.len());
+        for role in roles {
+            if seen.insert(role.as_str()) {
+                deduped.push(role.clone());
+            }
+        }
+        let id = checked_db_id(id).context(ModelSnafu)?;
+        let result = sqlx::query(
+            r#"UPDATE users SET roles = $1, modified = NOW()
+               WHERE id = $2 AND deleted_at IS NULL
+                 AND NOT roles @> jsonb_build_array($3::text)"#,
+        )
+        .bind(Json(deduped))
+        .bind(id)
+        .bind(ROLE_SUPER_ADMIN)
+        .execute(pool)
+        .await
+        .context(SqlxSnafu)?;
+        ensure_affected(&result).context(ModelSnafu)
+    }
 }
 
 #[cfg(test)]
@@ -436,5 +572,42 @@ mod tests {
             bad_status.validate_params(),
             Err(Error::Validation { .. })
         ));
+    }
+
+    #[test]
+    fn user_has_role_and_assignable_role_validation() {
+        let user = User {
+            id: 1,
+            status: 1,
+            created: String::new(),
+            modified: String::new(),
+            account: "alice".to_string(),
+            password: String::new(),
+            nickname: None,
+            phone: None,
+            roles: Some(vec!["admin".to_string(), "editor".to_string()]),
+            groups: None,
+            remark: None,
+            email: None,
+            avatar: None,
+            last_login_at: None,
+        };
+        assert!(user.has_role("admin"));
+        assert!(user.has_role("editor"));
+        assert!(!user.has_role(ROLE_SUPER_ADMIN));
+
+        let no_roles = User {
+            roles: None,
+            ..user
+        };
+        assert!(!no_roles.has_role("admin"));
+
+        assert!(is_valid_assignable_role("admin"));
+        assert!(is_valid_assignable_role("ops_viewer-1"));
+        assert!(!is_valid_assignable_role(""));
+        assert!(!is_valid_assignable_role(ROLE_SUPER_ADMIN));
+        assert!(!is_valid_assignable_role("note:*"));
+        assert!(!is_valid_assignable_role("bad role!"));
+        assert!(!is_valid_assignable_role(&"a".repeat(65)));
     }
 }

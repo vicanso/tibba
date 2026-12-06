@@ -17,6 +17,7 @@
 use crate::app_ctx::AppCtx;
 use crate::config::{RateLimitConfig, must_get_basic_config, must_get_rate_limit_config};
 use crate::metrics::metrics_handler;
+use crate::routers::admin::{AdminRouterParams, new_admin_router};
 use crate::routers::app::{AppRouterParams, new_app_router};
 use crate::routers::common::{CommonRouterParams, ReadinessCheck, new_common_router};
 use crate::routers::note::{NoteRouterParams, new_note_router};
@@ -55,6 +56,7 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
     });
 
     let common_router = new_common_router(CommonRouterParams::new(state).with_readiness(readiness));
+    let admin_router = new_admin_router(AdminRouterParams::new(pool));
     let app_router = new_app_router(AppRouterParams::new(params.secret, pool, cache));
     let note_router = new_note_router(NoteRouterParams::new(pool, cache));
     let user_router = new_user_router(UserRouterParams::new(params.secret, pool, cache));
@@ -68,6 +70,7 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
         .route("/metrics", get(metrics_handler))
         // 前端启动时调用一次拿 CSRF token，后续状态变更请求把 token 放进 X-CSRF-Token header
         .route("/csrf/token", get(csrf_token))
+        .nest("/admin", admin_router)
         .nest("/apps", app_router)
         .nest("/notes", note_router)
         .nest("/users", user_router)
