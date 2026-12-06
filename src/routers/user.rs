@@ -30,7 +30,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
-use tibba_auth::{Session, SessionResponse, UserSession};
+use tibba_auth::{Session, SessionResponse, SessionTransport, UserSession};
 use tibba_cache::RedisCache;
 use tibba_crypto::{PasswordCheck, hash_password, verify_password};
 use tibba_error::Error as BaseError;
@@ -97,9 +97,9 @@ fn permissions_for_roles(roles: &[String]) -> Vec<String> {
 /// 用户路由模块内部错误，统一通过 `From` 转换为 `tibba_error::Error`。
 #[derive(Debug, Snafu)]
 pub(crate) enum Error {
-    /// 登录令牌过期或时间漂移超过 ±60 秒（HTTP 401）
-    #[snafu(display("timestamp is expired"))]
-    TokenExpired,
+    /// 登录挑战过期或时间漂移超过 ±60 秒（HTTP 401）
+    #[snafu(display("challenge is expired"))]
+    ChallengeExpired,
 
     /// 账号或密码错误。统一文案，避免账号枚举攻击（HTTP 401）
     #[snafu(display("account or password is wrong"))]
@@ -137,9 +137,9 @@ pub(crate) enum Error {
 impl From<Error> for BaseError {
     fn from(val: Error) -> Self {
         match val {
-            Error::TokenExpired => BaseError::new("timestamp is expired")
+            Error::ChallengeExpired => BaseError::new("challenge is expired")
                 .with_category(ERROR_CATEGORY)
-                .with_sub_category("token_expired")
+                .with_sub_category("challenge_expired")
                 .with_status(401)
                 .with_exception(false),
             Error::BadCredentials => BaseError::new("account or password is wrong")
@@ -224,41 +224,45 @@ async fn update_password_blocking(pool: &PgPool, user_id: i64, password: &str) -
     Ok(())
 }
 
-/// 登录令牌接口的响应结构体。
+/// 登录挑战接口的响应结构体。
 #[derive(Serialize, ToSchema)]
-struct LoginTokenResp {
+struct LoginChallengeResp {
     /// 服务端生成时的 Unix 时间戳（秒），用于防重放校验。
     ts: i64,
-    /// 对 `token` 和 `secret` 的 HMAC 签名，供客户端验证服务端身份。
+    /// 对 `challenge` 和 `secret` 的 HMAC 签名，供客户端验证服务端身份。
     hash: String,
-    /// 一次性随机令牌，客户端须在登录请求中携带。
-    token: String,
+    /// 一次性登录挑战值，客户端须在登录请求中携带。
+    challenge: String,
 }
 
-/// 生成登录令牌，返回 `{ ts, hash, token }`。
-/// 客户端须在 60 秒内使用该令牌完成登录，超时后服务端拒绝。
+/// 生成登录挑战，返回 `{ ts, hash, challenge }`。
+/// 客户端须在 60 秒内使用该登录挑战完成登录，超时后服务端拒绝。
 #[utoipa::path(
     get,
-    path = "/users/login/token",
+    path = "/users/login/challenge",
     tag = "user",
-    responses((status = 200, description = "防重放登录令牌", body = LoginTokenResp))
+    responses((status = 200, description = "防重放登录挑战", body = LoginChallengeResp))
 )]
-async fn login_token(State(secret): State<String>) -> JsonResult<LoginTokenResp> {
-    let token = uuid();
-    let (ts, hash) = timestamp_hash(&token, &secret)?;
+async fn login_challenge(State(secret): State<String>) -> JsonResult<LoginChallengeResp> {
+    let challenge = uuid();
+    let (ts, hash) = timestamp_hash(&challenge, &secret)?;
 
-    Ok(Json(LoginTokenResp { ts, hash, token }))
+    Ok(Json(LoginChallengeResp {
+        ts,
+        hash,
+        challenge,
+    }))
 }
 
-/// 登录请求参数，含防重放令牌和用户凭据。
+/// 登录请求参数，含防重放登录挑战、用户凭据与可选会话通道。
 #[derive(Deserialize, Validate, Debug, ToSchema)]
 struct LoginParams {
-    /// 客户端从 `/login/token` 获取的时间戳
+    /// 客户端从 `/login/challenge` 获取的时间戳
     pub ts: i64,
-    /// 客户端从 `/login/token` 获取的一次性令牌（UUID 格式）
+    /// 客户端从 `/login/challenge` 获取的一次性登录挑战（UUID 格式）
     #[validate(custom(function = "x_uuid"))]
-    pub token: String,
-    /// 服务端对 `token` 的签名，用于校验令牌合法性（SHA-256 格式）
+    pub challenge: String,
+    /// 服务端对 `challenge` 的签名，用于校验登录挑战合法性（SHA-256 格式）
     #[validate(custom(function = "x_sha256"))]
     pub hash: String,
     /// 用户账号
@@ -267,6 +271,10 @@ struct LoginParams {
     /// 客户端对明文口令做 `sha256` 的结果；服务端再与库中 Argon2 哈希比对
     #[validate(custom(function = "x_user_password"))]
     pub password: String,
+    /// 会话通道（`cookie` 或 `bearer`，默认 `cookie`）
+    #[serde(default)]
+    #[schema(value_type = String)]
+    pub transport: SessionTransport,
 }
 
 fn is_timestamp_within_window(ts: i64, now_ts: i64) -> bool {
@@ -274,33 +282,33 @@ fn is_timestamp_within_window(ts: i64, now_ts: i64) -> bool {
 }
 
 impl LoginParams {
-    /// 校验登录令牌：
+    /// 校验登录挑战：
     /// - 开发/测试环境下 `ts <= 0` 时跳过校验；
     /// - 时间戳偏差超过 60 秒时拒绝（使用无溢出 `abs_diff` 防重放）；
     /// - 验证 HMAC 签名是否匹配。
-    fn validate_token(&self, secret: &str) -> Result<()> {
+    fn validate_challenge(&self, secret: &str) -> Result<()> {
         if self.ts <= 0 && (is_development() || is_test()) {
             return Ok(());
         }
         if !is_timestamp_within_window(self.ts, timestamp()) {
-            return Err(Error::TokenExpired.into());
+            return Err(Error::ChallengeExpired.into());
         }
-        validate_timestamp_hash(self.ts, &self.token, &self.hash, secret)?;
+        validate_timestamp_hash(self.ts, &self.challenge, &self.hash, secret)?;
         Ok(())
     }
 
-    /// 校验并原子消费一次性登录令牌（`login_nonce:{token}` TTL 120s），防有效窗内重放。
-    async fn consume_login_token(&self, secret: &str, cache: &RedisCache) -> Result<()> {
-        self.validate_token(secret)?;
+    /// 校验并原子消费一次性登录挑战（`login_challenge:{challenge}` TTL 120s），防有效窗内重放。
+    async fn consume_login_challenge(&self, secret: &str, cache: &RedisCache) -> Result<()> {
+        self.validate_challenge(secret)?;
         if self.ts <= 0 && (is_development() || is_test()) {
             return Ok(());
         }
-        let nonce_key = format!("login_nonce:{}", self.token);
+        let challenge_key = format!("login_challenge:{}", self.challenge);
         let locked = cache
-            .lock(&nonce_key, Some(Duration::from_secs(120)))
+            .lock(&challenge_key, Some(Duration::from_secs(120)))
             .await?;
         if !locked {
-            return Err(Error::TokenExpired.into());
+            return Err(Error::ChallengeExpired.into());
         }
         Ok(())
     }
@@ -319,6 +327,12 @@ struct UserMeResp {
     time: String,
     /// Session 是否可续期
     can_renew: bool,
+    /// Bearer 通道下登录成功返回的用户令牌
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+    /// Bearer 通道下用户令牌的过期时间（RFC3339 格式）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expires_at: Option<String>,
     /// 昵称（可选）
     nickname: Option<String>,
     /// 手机号（可选）
@@ -338,15 +352,15 @@ struct UserMeResp {
 }
 
 /// 用户登录接口。
-/// 校验令牌合法性后，用 Argon2 比对密码（`verify_password`，兼容旧 sha256 存量并无感升级）并建立 Session。
+/// 校验登录挑战后，用 Argon2 比对密码（`verify_password`，兼容旧 sha256 存量并无感升级）并建立 Session。
 #[utoipa::path(
     post,
     path = "/users/login",
     tag = "user",
     request_body = LoginParams,
     responses(
-        (status = 200, description = "登录成功返回用户信息", body = UserMeResp),
-        (status = 401, description = "账号或密码错误 / 令牌过期")
+        (status = 200, description = "登录成功返回用户信息（Bearer 通道含 token 与 expires_at）", body = UserMeResp),
+        (status = 401, description = "账号或密码错误 / 登录挑战过期")
     )
 )]
 async fn login(
@@ -355,8 +369,9 @@ async fn login(
     ClientIp(ip): ClientIp,
     JsonParams(params): JsonParams<LoginParams>,
 ) -> Result<Response> {
-    params.consume_login_token(&secret, cache).await?;
+    params.consume_login_challenge(&secret, cache).await?;
     let account = params.account;
+    let transport = params.transport;
     let ip_str = ip.to_string();
 
     // 暴力破解闸门：账号 / IP 在窗口内失败过多则直接 429，连密码都不再比对
@@ -390,7 +405,7 @@ async fn login(
 
     // 凭证正确：清账号失败计数（IP 计数保留，到期自动解锁）
     login_guard::clear_failures(cache, &account).await;
-    let resp = establish_session(session, user, pool).await?;
+    let resp = establish_session(session.with_transport(transport), user, pool).await?;
     Ok(resp.into_response())
 }
 
@@ -416,6 +431,15 @@ async fn establish_session(
     // 更新最后登录时间，失败不影响登录流程
     let _ = UserModel::new().update_last_login_at(pool, &account).await;
 
+    let (token, expires_at) = if session.transport() == SessionTransport::Bearer {
+        let tok = session
+            .bearer_token()
+            .ok_or(tibba_auth::Error::SessionIdEmpty)?;
+        (Some(tok), Some(session.get_expired_at()))
+    } else {
+        (None, None)
+    };
+
     let has_password = !user.password.is_empty();
     let info = UserMeResp {
         account,
@@ -423,6 +447,8 @@ async fn establish_session(
         issued_at: session.get_issued_at(),
         time: now(),
         can_renew: session.can_renew(),
+        token,
+        expires_at,
         nickname: user.nickname,
         phone: user.phone,
         email: user.email,
@@ -450,8 +476,9 @@ async fn me(
     session: Session,
 ) -> Result<(CookieJar, Json<UserMeResp>)> {
     let account = session.get_account();
-    // 首次访问时生成设备 ID Cookie，用于设备追踪
-    if get_device_id_from_cookie(&jar).is_none() {
+    // 仅 Cookie 通道首次访问时生成设备 ID Cookie；Bearer 通道不下发任何 Set-Cookie
+    if session.transport() == SessionTransport::Cookie && get_device_id_from_cookie(&jar).is_none()
+    {
         jar = jar.add(generate_device_id_cookie());
     }
     if !session.is_login() {
@@ -470,6 +497,8 @@ async fn me(
         issued_at: session.get_issued_at(),
         time: now(),
         can_renew: session.can_renew(),
+        token: None,
+        expires_at: None,
         nickname: user.nickname,
         phone: user.phone,
         email: user.email,
@@ -623,6 +652,13 @@ struct ChangePasswordParams {
     new_password: String,
 }
 
+/// Bearer 通道下修改密码后返回的新用户令牌。
+#[derive(Serialize, ToSchema)]
+struct ChangePasswordResp {
+    token: String,
+    expires_at: String,
+}
+
 /// 修改当前登录用户密码，成功后吊销其它会话并轮换保留当前会话。
 #[utoipa::path(
     patch,
@@ -630,7 +666,8 @@ struct ChangePasswordParams {
     tag = "user",
     request_body = ChangePasswordParams,
     responses(
-        (status = 204, description = "密码已更新并吊销其余历史会话"),
+        (status = 200, description = "Bearer 通道：密码已更新，返回轮换后的新用户令牌", body = ChangePasswordResp),
+        (status = 204, description = "Cookie 通道：密码已更新并吊销其余历史会话"),
         (status = 400, description = "缺少旧密码或新密码格式非法"),
         (status = 401, description = "旧密码校验失败或未登录")
     )
@@ -639,7 +676,7 @@ async fn change_password(
     State(pool): State<&'static PgPool>,
     session: UserSession,
     JsonParams(params): JsonParams<ChangePasswordParams>,
-) -> Result<SessionResponse<StatusCode>> {
+) -> Result<Response> {
     let current_session: Session = session.into();
     let user_id = current_session.get_user_id();
     let Ok(uid) = u64::try_from(user_id) else {
@@ -679,23 +716,37 @@ async fn change_password(
         .with_permissions(permissions);
     refreshed.save().await?;
 
-    Ok(SessionResponse(refreshed, StatusCode::NO_CONTENT))
+    if refreshed.transport() == SessionTransport::Bearer {
+        let token = refreshed
+            .bearer_token()
+            .ok_or(tibba_auth::Error::SessionIdEmpty)?;
+        return Ok((
+            StatusCode::OK,
+            Json(ChangePasswordResp {
+                token,
+                expires_at: refreshed.get_expired_at(),
+            }),
+        )
+            .into_response());
+    }
+
+    Ok(SessionResponse(refreshed, StatusCode::NO_CONTENT).into_response())
 }
 
 /// 构建用户路由所需的参数。
 pub struct UserRouterParams {
-    /// 用于登录令牌签名的密钥
+    /// 用于登录挑战签名的密钥
     secret: String,
     /// 数据库连接池
     pool: &'static PgPool,
-    /// Redis 缓存（存储登录防爆破计数与一次性登录令牌）
+    /// Redis 缓存（存储登录防爆破计数与一次性登录挑战）
     cache: &'static RedisCache,
     /// 注册成功后的回调，可选。失败不影响注册流程。
     on_register: Option<OnRegisterFn>,
 }
 
 impl UserRouterParams {
-    /// 以必填的令牌密钥、数据库连接池和 Redis 缓存构造用户路由参数。
+    /// 以必填的登录挑战签名密钥、数据库连接池和 Redis 缓存构造用户路由参数。
     #[must_use]
     pub fn new(
         secret: impl Into<String>,
@@ -729,11 +780,11 @@ pub fn new_user_router(params: UserRouterParams) -> Router {
 
     Router::new()
         .route(
-            "/login/token",
-            get(login_token)
+            "/login/challenge",
+            get(login_challenge)
                 .with_state(params.secret.clone())
                 .layer(from_fn_with_state(
-                    (name, "login_token").into(),
+                    (name, "login_challenge").into(),
                     user_tracker,
                 ))
                 .layer(from_fn_with_state(login_limit.clone(), redis_ip_rate_limit)),
@@ -769,7 +820,7 @@ pub fn new_user_router(params: UserRouterParams) -> Router {
 #[derive(OpenApi)]
 #[openapi(
     paths(
-        login_token,
+        login_challenge,
         login,
         me,
         refresh_session,
@@ -792,35 +843,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn login_token_validation_handles_extreme_timestamps_without_overflow() {
+    fn login_challenge_validation_handles_extreme_timestamps_without_overflow() {
         assert!(!is_timestamp_within_window(i64::MIN, 1_700_000_000));
         assert!(!is_timestamp_within_window(i64::MAX, 1_700_000_000));
         assert!(is_timestamp_within_window(1_700_000_000, 1_700_000_050));
 
         let secret = "test-secret";
-        let token = uuid();
-        let (ts, hash) = timestamp_hash(&token, secret).expect("timestamp_hash");
+        let challenge = uuid();
+        let (ts, hash) = timestamp_hash(&challenge, secret).expect("timestamp_hash");
         let valid_params = LoginParams {
             ts,
-            token: token.clone(),
+            challenge: challenge.clone(),
             hash: hash.clone(),
             account: "alice".to_string(),
             password: "a".repeat(64),
+            transport: SessionTransport::Cookie,
         };
-        assert!(valid_params.validate_token(secret).is_ok());
+        assert!(valid_params.validate_challenge(secret).is_ok());
 
         let overflow_params = LoginParams {
             ts: i64::MAX,
-            token,
+            challenge,
             hash,
             account: "alice".to_string(),
             password: "a".repeat(64),
+            transport: SessionTransport::Bearer,
         };
         let err = overflow_params
-            .validate_token(secret)
+            .validate_challenge(secret)
             .expect_err("extreme timestamp must be rejected");
         assert_eq!(err.status(), 401);
-        assert_eq!(err.sub_category(), Some("token_expired"));
+        assert_eq!(err.sub_category(), Some("challenge_expired"));
     }
 
     #[tokio::test]

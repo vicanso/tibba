@@ -13,15 +13,22 @@
 // limitations under the License.
 
 use super::{Error, LOG_TARGET, permission_grants};
+use crate::AppPrincipal;
 use axum::Json;
 use axum::extract::FromRequestParts;
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::cookie::{CookieJar, Key, SignedCookieJar};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use cookie::{CookieBuilder, SameSite};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
 use std::sync::Arc;
 use std::time::Duration;
+use subtle::ConstantTimeEq;
 use tibba_cache::{
     RedisCache, is_credential_revoked, revoke_role_credentials, revoke_user_credentials,
 };
@@ -47,6 +54,56 @@ impl From<&str> for Role {
             _ => Role::Custom(s.to_string()),
         }
     }
+}
+
+/// 携带用户会话的通道：Cookie（浏览器）或 Bearer（移动/CLI/脚本）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionTransport {
+    #[default]
+    Cookie,
+    Bearer,
+}
+
+/// 从 `Authorization: Bearer <token>` 请求头提取非空用户令牌。
+#[must_use]
+pub fn extract_bearer_token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+type HmacSha256 = Hmac<Sha256>;
+const TOKEN_SIG_LEN: usize = 32;
+
+fn sign_user_token(key: &Key, session_id: &str) -> Option<String> {
+    let mut mac = HmacSha256::new_from_slice(key.signing()).ok()?;
+    mac.update(session_id.as_bytes());
+    let sig = URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes());
+    Some(format!("{session_id}.{sig}"))
+}
+
+fn verify_user_token<'a>(key: &Key, token: &'a str) -> Option<&'a str> {
+    let (session_id, sig_b64) = token.split_once('.')?;
+    if session_id.len() < 36
+        || session_id
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+    {
+        return None;
+    }
+    let sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64).ok()?;
+    if sig_bytes.len() != TOKEN_SIG_LEN {
+        return None;
+    }
+    let mut mac = HmacSha256::new_from_slice(key.signing()).ok()?;
+    mac.update(session_id.as_bytes());
+    let expected = mac.finalize().into_bytes();
+    let matched: bool = expected.as_slice().ct_eq(&sig_bytes).into();
+    matched.then_some(session_id)
 }
 
 /// Session 配置参数，包含签名密钥、Cookie 名称、TTL 和最大续期次数。
@@ -165,6 +222,8 @@ pub struct Session {
     prev_id: Option<String>,
     /// 本次请求中会话被重置/销毁，需要在响应下发清除 Cookie（Max-Age=0）。
     cleared: bool,
+    /// 本次会话使用的携带通道（Cookie 或 Bearer）。
+    transport: SessionTransport,
 }
 
 impl Session {
@@ -176,7 +235,30 @@ impl Session {
             data: SessionData::default(),
             prev_id: None,
             cleared: false,
+            transport: SessionTransport::Cookie,
         }
+    }
+
+    /// 设置会话通道（Cookie 或 Bearer），支持链式调用。
+    #[must_use]
+    pub fn with_transport(mut self, transport: SessionTransport) -> Self {
+        self.transport = transport;
+        self
+    }
+
+    /// 返回当前会话使用的携带通道。
+    #[must_use]
+    pub fn transport(&self) -> SessionTransport {
+        self.transport
+    }
+
+    /// 签发供 `Authorization: Bearer` 通道携带的签名用户令牌（`<session_id>.<sig>`）。
+    #[must_use]
+    pub fn bearer_token(&self) -> Option<String> {
+        if self.data.id.is_empty() {
+            return None;
+        }
+        sign_user_token(&self.params.key, &self.data.id)
     }
 
     /// 使当前 Session 所属用户此前签发的全部 Session 失效，见 [`revoke_user_sessions`]。
@@ -386,9 +468,12 @@ impl Session {
     }
 }
 
-/// 将 Session 与响应体组装为携带 Cookie 的完整响应。
-/// Session 已销毁或 ID 为空时使用无签名清除 Cookie（`Max-Age=0`）。
+/// 将 Session 与响应体组装为携带 Cookie 的完整响应；Bearer 通道不下发任何会话 Cookie。
+/// Cookie 通道下 Session 已销毁或 ID 为空时使用无签名清除 Cookie（`Max-Age=0`）。
 fn with_session_cookie<T: IntoResponse>(se: &Session, body: T) -> Response {
+    if se.transport == SessionTransport::Bearer {
+        return body.into_response();
+    }
     if se.cleared || se.data.id.is_empty() {
         let removal = CookieBuilder::new(se.params.cookie.clone(), "")
             .path("/")
@@ -459,6 +544,9 @@ where
             .get::<Session>()
             .ok_or::<Error>(Error::SessionNotFound)?
             .clone();
+        if parts.extensions.get::<AppPrincipal>().is_some() {
+            return Ok(se);
+        }
         debug!(
             target: LOG_TARGET,
             id = se.data.id,
@@ -467,22 +555,38 @@ where
         );
         // iat == 0 表示本次请求尚未从 Redis 加载过数据
         if se.data.iat == 0 {
-            let jar = SignedCookieJar::from_headers(&parts.headers, se.params.key.clone());
-            let Some(c) = jar.get(&se.params.cookie) else {
-                return Ok(se);
+            let session_id = if let Some(token) = extract_bearer_token(&parts.headers) {
+                se.transport = SessionTransport::Bearer;
+                // 即使令牌无效/过期也记录为 Bearer 通道，确保后续响应不下发 Cookie
+                parts.extensions.insert(se.clone());
+                let Some(sid) = verify_user_token(&se.params.key, token) else {
+                    debug!(
+                        target: LOG_TARGET,
+                        "ignore invalid bearer user token; downgrade to guest"
+                    );
+                    return Ok(se);
+                };
+                sid.to_string()
+            } else {
+                se.transport = SessionTransport::Cookie;
+                let jar = SignedCookieJar::from_headers(&parts.headers, se.params.key.clone());
+                let Some(c) = jar.get(&se.params.cookie) else {
+                    return Ok(se);
+                };
+                let sid = c.value();
+                if sid.len() < 36 {
+                    debug!(
+                        target: LOG_TARGET,
+                        len = sid.len(),
+                        "ignore malformed session cookie length; downgrade to guest"
+                    );
+                    return Ok(se);
+                }
+                sid.to_string()
             };
-            let session_id = c.value();
-            if session_id.len() < 36 {
-                debug!(
-                    target: LOG_TARGET,
-                    len = session_id.len(),
-                    "ignore malformed session cookie length; downgrade to guest"
-                );
-                return Ok(se);
-            }
             if let Some(data) = se
                 .cache
-                .get_struct::<SessionData>(&Session::get_key(session_id))
+                .get_struct::<SessionData>(&Session::get_key(&session_id))
                 .await?
             {
                 debug!(
@@ -725,5 +829,56 @@ mod tests {
             .await
             .expect("短 session cookie 应降级为匿名访客，不返回 500");
         assert!(!extracted.is_login());
+    }
+
+    #[test]
+    fn bearer_user_token_signs_verifies_and_rejects_tampering() {
+        let params = test_params();
+        let s = Session::new(test_cache(), params.clone())
+            .with_transport(SessionTransport::Bearer)
+            .with_account("alice", 42);
+        let token = s.bearer_token().expect("bearer token");
+        assert!(token.starts_with(&s.data.id));
+
+        assert_eq!(
+            verify_user_token(&params.key, &token),
+            Some(s.data.id.as_str())
+        );
+
+        // 篡改签名或格式错误一律视为无效
+        let mut tampered = token.clone();
+        tampered.pop();
+        tampered.push('X');
+        assert_eq!(verify_user_token(&params.key, &tampered), None);
+        assert_eq!(verify_user_token(&params.key, "too-short.abcd"), None);
+        assert_eq!(verify_user_token(&params.key, "no-dot"), None);
+
+        // 换一把签名密钥也必须拒绝
+        let other_key = Key::from(&[0x99u8; 64]);
+        assert_eq!(verify_user_token(&other_key, &token), None);
+
+        // Bearer 通道响应不下发 Set-Cookie
+        let resp = s.into_response();
+        assert!(resp.headers().get(header::SET_COOKIE).is_none());
+    }
+
+    #[tokio::test]
+    async fn invalid_bearer_token_downgrades_to_guest_without_500() {
+        let params = test_params();
+        let seed = Session::new(test_cache(), params);
+        let mut req = Request::builder()
+            .method(Method::GET)
+            .uri("/test")
+            .header(header::AUTHORIZATION, "Bearer invalid.token")
+            .body(())
+            .expect("request build");
+        req.extensions_mut().insert(seed);
+        let (mut parts, _) = req.into_parts();
+
+        let extracted = Session::from_request_parts(&mut parts, &())
+            .await
+            .expect("非法 bearer token 应降级为访客");
+        assert!(!extracted.is_login());
+        assert_eq!(extracted.transport(), SessionTransport::Bearer);
     }
 }

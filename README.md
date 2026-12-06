@@ -84,7 +84,7 @@ cargo test --workspace --all-features
 
 - 存活探针：`GET /api/healthz`
 - 就绪探针：`GET /api/readyz`（探测 DB / Redis）
-- 用户会话：`GET /api/users/login/token` · `POST /api/users/login` · `POST /api/users/register` · `GET /api/users/me` · `PATCH /api/users/refresh` · `PATCH /api/users/profile` · `PATCH /api/users/password` · `DELETE /api/users/logout`
+- 用户会话：`GET /api/users/login/challenge` · `POST /api/users/login` · `POST /api/users/register` · `GET /api/users/me` · `PATCH /api/users/refresh` · `PATCH /api/users/profile` · `PATCH /api/users/password` · `DELETE /api/users/logout`
 - CSRF 令牌：`GET /api/csrf/token`
 - 接口文档：dev/test 下 `GET /swagger-ui`（Scalar API Reference）与 `GET /api-docs/openapi.json`
 - 指标输出：`GET /api/metrics`（dev/test 默认放行；生产需 `Authorization: Bearer <basic.metrics_token>` 或管理员会话）

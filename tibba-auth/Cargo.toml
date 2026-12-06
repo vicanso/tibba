@@ -19,10 +19,14 @@ default = []
 [dependencies]
 axum = { workspace = true, features = ["default"] }
 axum-extra = { workspace = true }
+base64 = { workspace = true }
 cookie = { workspace = true }
+hmac = { workspace = true }
 scopeguard = { workspace = true }
 serde = { workspace = true }
+sha2 = { workspace = true }
 snafu = { workspace = true }
+subtle = { workspace = true }
 tibba-cache = { workspace = true }
 tibba-error = { workspace = true }
 tibba-runtime = { workspace = true }

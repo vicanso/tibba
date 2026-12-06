@@ -3,7 +3,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
-use axum::http::{Method, Request};
+use axum::http::{Method, Request, StatusCode, header};
 use axum::response::Response;
 use axum_extra::extract::cookie::Key;
 use http_body_util::BodyExt;
@@ -149,6 +149,138 @@ impl TestApp {
             .body(Body::empty())
             .expect("build get request");
         self.send(req).await
+    }
+
+    pub async fn json_request(
+        &self,
+        method: Method,
+        uri: &str,
+        body: &serde_json::Value,
+        headers: &[(&str, &str)],
+    ) -> Response {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        for &(k, v) in headers {
+            builder = builder.header(k, v);
+        }
+        let req = builder
+            .body(Body::from(serde_json::to_vec(body).expect("serialize")))
+            .expect("build json request");
+        self.send(req).await
+    }
+
+    pub fn extract_cookie_pair(resp: &Response, name: &str) -> Option<String> {
+        let prefix = format!("{name}=");
+        for val in resp.headers().get_all(header::SET_COOKIE) {
+            if let Ok(s) = val.to_str()
+                && let Some(pair) = s.split(';').next()
+                && pair.starts_with(&prefix)
+            {
+                return Some(pair.to_string());
+            }
+        }
+        None
+    }
+
+    pub async fn register_user(&self, account: &str, password_sha256: &str) -> i64 {
+        let (csrf_cookie, csrf_token) = self.fetch_csrf().await;
+        let resp = self
+            .json_request(
+                Method::POST,
+                "/api/users/register",
+                &serde_json::json!({
+                    "account": account,
+                    "password": password_sha256,
+                }),
+                &[
+                    (header::COOKIE.as_str(), &csrf_cookie),
+                    ("X-CSRF-Token", &csrf_token),
+                ],
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = Self::json_body(resp).await;
+        body["id"].as_i64().expect("user id")
+    }
+
+    pub async fn login_challenge(&self) -> (i64, String, String) {
+        let resp = self.get("/api/users/login/challenge").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = Self::json_body(resp).await;
+        (
+            body["ts"].as_i64().expect("ts"),
+            body["challenge"].as_str().expect("challenge").to_string(),
+            body["hash"].as_str().expect("hash").to_string(),
+        )
+    }
+
+    pub async fn login_cookie(&self, account: &str, password_sha256: &str) -> String {
+        let (csrf_cookie, csrf_token) = self.fetch_csrf().await;
+        let (ts, challenge, hash) = self.login_challenge().await;
+        let resp = self
+            .json_request(
+                Method::POST,
+                "/api/users/login",
+                &serde_json::json!({
+                    "ts": ts,
+                    "challenge": challenge,
+                    "hash": hash,
+                    "account": account,
+                    "password": password_sha256,
+                    "transport": "cookie",
+                }),
+                &[
+                    (header::COOKIE.as_str(), &csrf_cookie),
+                    ("X-CSRF-Token", &csrf_token),
+                ],
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        Self::extract_cookie_pair(&resp, "tibba_web").expect("session cookie")
+    }
+
+    pub async fn login_bearer(&self, account: &str, password_sha256: &str) -> (String, String) {
+        let (csrf_cookie, csrf_token) = self.fetch_csrf().await;
+        let (ts, challenge, hash) = self.login_challenge().await;
+        let resp = self
+            .json_request(
+                Method::POST,
+                "/api/users/login",
+                &serde_json::json!({
+                    "ts": ts,
+                    "challenge": challenge,
+                    "hash": hash,
+                    "account": account,
+                    "password": password_sha256,
+                    "transport": "bearer",
+                }),
+                &[
+                    (header::COOKIE.as_str(), &csrf_cookie),
+                    ("X-CSRF-Token", &csrf_token),
+                ],
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(
+            resp.headers().get(header::SET_COOKIE).is_none(),
+            "Bearer 登录不得下发任何 Set-Cookie"
+        );
+        let body = Self::json_body(resp).await;
+        (
+            body["token"].as_str().expect("token").to_string(),
+            body["expires_at"].as_str().expect("expires_at").to_string(),
+        )
+    }
+
+    pub async fn fetch_csrf(&self) -> (String, String) {
+        let resp = self.get("/api/csrf/token").await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let cookie = Self::extract_cookie_pair(&resp, "csrf_token").expect("csrf cookie");
+        let body = Self::json_body(resp).await;
+        let token = body["token"].as_str().expect("csrf token").to_string();
+        (cookie, token)
     }
 
     pub async fn text_body(resp: Response) -> String {

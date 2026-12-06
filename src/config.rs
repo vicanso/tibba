@@ -111,7 +111,7 @@ pub struct BasicConfig {
     /// 请求超时时间
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
-    /// 应用密钥（签名登录防重放令牌，生产禁止用示例值）
+    /// 应用密钥（签名登录挑战与应用凭证加解密密钥，生产禁止用示例值）
     #[validate(length(min = 32), custom(function = "validate_basic_secret"))]
     pub secret: String,
     /// 可选密码哈希全局 pepper，配置后会在启动期注入 `tibba_crypto::PasswordPolicy`。

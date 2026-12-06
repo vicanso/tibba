@@ -51,6 +51,7 @@ use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Serialize;
 use snafu::OptionExt;
 use subtle::ConstantTimeEq;
+use tibba_auth::extract_bearer_token;
 use tibba_error::Error as BaseError;
 use tibba_util::{is_development, uuid};
 use tracing::debug;
@@ -61,9 +62,6 @@ type Result<T, E = BaseError> = std::result::Result<T, E>;
 pub const CSRF_COOKIE_NAME: &str = "csrf_token";
 /// 状态变更请求必须带的请求头名。
 pub const CSRF_HEADER_NAME: &str = "X-CSRF-Token";
-/// API Key 请求头名（小写，`HeaderMap` 大小写不敏感匹配）。带此头或 `Authorization`
-/// 的请求视为非 cookie 鉴权，CSRF 豁免。
-const API_KEY_HEADER_NAME: &str = "x-api-key";
 
 #[derive(Debug, Serialize)]
 pub struct CsrfTokenResp {
@@ -99,8 +97,8 @@ pub async fn validate_csrf(jar: CookieJar, req: Request, next: Next) -> Result<R
     if req.extensions().get::<VerifiedNonCookieAuth>().is_some() {
         return Ok(next.run(req).await);
     }
-    // 安全方法 + API 客户端（显式凭据、非 cookie 鉴权）直通，其余走 double-submit 校验
-    if is_csrf_exempt(req.method(), req.headers()) {
+    // 安全方法 + 非 Cookie 认证通道（Bearer 用户令牌或 query 应用签名）直通，其余走 double-submit 校验
+    if is_csrf_exempt(req.method(), req.headers(), req.uri().query()) {
         return Ok(next.run(req).await);
     }
 
@@ -125,27 +123,30 @@ pub async fn validate_csrf(jar: CookieJar, req: Request, next: Next) -> Result<R
     Ok(next.run(req).await)
 }
 
+/// 判断 URI 查询串中是否包含非空 `app_id` 参数。
+fn query_has_app_id(query: Option<&str>) -> bool {
+    let Some(q) = query else {
+        return false;
+    };
+    q.split('&').any(|pair| {
+        pair.split_once('=')
+            .is_some_and(|(k, v)| k == "app_id" && !v.is_empty())
+    })
+}
+
 /// 判断请求是否免于 CSRF 校验：
 /// - 安全方法（GET/HEAD/OPTIONS）不改状态；
-/// - 仅当携带非空 `Bearer` Token 或非空 `X-API-Key` 且**未同时携带 `Cookie`** 时豁免，
-///   避免浏览器携带会话 Cookie 时借伪造 `Authorization` / `X-API-Key` 绕过 CSRF。
-fn is_csrf_exempt(method: &Method, headers: &axum::http::HeaderMap) -> bool {
+/// - 携带非空 `Authorization: Bearer <token>`（`Session` 优先走 Bearer 通道并忽略 Cookie）；
+/// - 未携带 `Cookie` 且 query 含非空 `app_id`（应用签名请求；若带 `Cookie`，须由前置
+///   `app_auth` 验签后注入 [`VerifiedNonCookieAuth`] 放行，防伪造 query 绕过）。
+fn is_csrf_exempt(method: &Method, headers: &axum::http::HeaderMap, query: Option<&str>) -> bool {
     if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
         return true;
     }
-    if headers.contains_key(axum::http::header::COOKIE) {
-        return false;
+    if extract_bearer_token(headers).is_some() {
+        return true;
     }
-    let has_bearer = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .is_some_and(|t| !t.trim().is_empty());
-    let has_api_key = headers
-        .get(API_KEY_HEADER_NAME)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|s| !s.trim().is_empty());
-    has_bearer || has_api_key
+    !headers.contains_key(axum::http::header::COOKIE) && query_has_app_id(query)
 }
 
 /// 常数时间比较，避免按字节短路泄漏 token。
@@ -170,46 +171,55 @@ mod tests {
     #[test]
     fn safe_methods_are_exempt() {
         let empty = HeaderMap::new();
-        assert!(is_csrf_exempt(&Method::GET, &empty));
-        assert!(is_csrf_exempt(&Method::HEAD, &empty));
-        assert!(is_csrf_exempt(&Method::OPTIONS, &empty));
+        assert!(is_csrf_exempt(&Method::GET, &empty, None));
+        assert!(is_csrf_exempt(&Method::HEAD, &empty, None));
+        assert!(is_csrf_exempt(&Method::OPTIONS, &empty, None));
     }
 
     #[test]
     fn mutating_without_credentials_requires_check() {
         let empty = HeaderMap::new();
-        assert!(!is_csrf_exempt(&Method::POST, &empty));
-        assert!(!is_csrf_exempt(&Method::PUT, &empty));
-        assert!(!is_csrf_exempt(&Method::DELETE, &empty));
+        assert!(!is_csrf_exempt(&Method::POST, &empty, None));
+        assert!(!is_csrf_exempt(&Method::PUT, &empty, None));
+        assert!(!is_csrf_exempt(&Method::DELETE, &empty, None));
     }
 
     #[test]
-    fn api_key_clients_are_exempt() {
+    fn bearer_and_app_query_clients_are_exempt() {
         // Authorization: Bearer ...
         let mut with_auth = HeaderMap::new();
         with_auth.insert(
             header::AUTHORIZATION,
             HeaderValue::from_static("Bearer tibba_x"),
         );
-        assert!(is_csrf_exempt(&Method::POST, &with_auth));
+        assert!(is_csrf_exempt(&Method::POST, &with_auth, None));
 
-        // X-API-Key（大小写不敏感）
-        let mut with_api_key = HeaderMap::new();
-        with_api_key.insert("X-API-Key", HeaderValue::from_static("tibba_x"));
-        assert!(is_csrf_exempt(&Method::DELETE, &with_api_key));
+        // query 含 app_id 且不带 Cookie 时豁免
+        let empty = HeaderMap::new();
+        assert!(is_csrf_exempt(
+            &Method::POST,
+            &empty,
+            Some("app_id=app_123&app_ts=1&app_sign=abc")
+        ));
 
-        // 同时带 Cookie 时不再豁免，防止浏览器场景绕过 CSRF
-        let mut bearer_and_cookie = HeaderMap::new();
-        bearer_and_cookie.insert(
-            header::AUTHORIZATION,
-            HeaderValue::from_static("Bearer tibba_x"),
-        );
-        bearer_and_cookie.insert(header::COOKIE, HeaderValue::from_static("tibba_sid=abc"));
-        assert!(!is_csrf_exempt(&Method::POST, &bearer_and_cookie));
+        // 仅带 Cookie + 未验签的 ?app_id= 不得豁免（必须等 app_auth 注入 VerifiedNonCookieAuth）
+        let mut only_cookie = HeaderMap::new();
+        only_cookie.insert(header::COOKIE, HeaderValue::from_static("tibba_sid=abc"));
+        assert!(!is_csrf_exempt(
+            &Method::POST,
+            &only_cookie,
+            Some("app_id=app_123")
+        ));
 
-        // 空 Bearer 或非 Bearer 不豁免
+        // 空 Bearer + Cookie 不豁免
+        let mut empty_bearer_cookie = HeaderMap::new();
+        empty_bearer_cookie.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer   "));
+        empty_bearer_cookie.insert(header::COOKIE, HeaderValue::from_static("tibba_sid=abc"));
+        assert!(!is_csrf_exempt(&Method::POST, &empty_bearer_cookie, None));
+
+        // 空 Bearer 无 Cookie 不豁免
         let mut empty_bearer = HeaderMap::new();
         empty_bearer.insert(header::AUTHORIZATION, HeaderValue::from_static("Bearer   "));
-        assert!(!is_csrf_exempt(&Method::POST, &empty_bearer));
+        assert!(!is_csrf_exempt(&Method::POST, &empty_bearer, None));
     }
 }

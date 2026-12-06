@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::session::Session;
+use crate::Principal;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -20,7 +20,7 @@ use tibba_error::Error as BaseError;
 
 type Result<T, E = BaseError> = std::result::Result<T, E>;
 
-/// axum 中间件：要求当前 Session 已登录且持有 `required` 权限码。
+/// axum 中间件：要求当前主体（用户会话或应用）已认证且持有 `required` 权限码。
 ///
 /// 用 `from_fn_with_state(&'static str, require_permission)` 挂在路由上：
 ///
@@ -29,19 +29,18 @@ type Result<T, E = BaseError> = std::result::Result<T, E>;
 ///     .layer(from_fn_with_state("user:delete", require_permission))
 /// ```
 ///
-/// 鉴权失败时直接返回 `tibba_error::Error`（未登录 → 401，缺权限 → 403），
+/// 鉴权失败时直接返回 `tibba_error::Error`（未认证 → 401，缺权限 → 403），
 /// 由全局错误处理统一渲染响应。
 ///
-/// Session 经 `Session` 提取器加载，因此调用方必须先在外层挂 `tibba_session::session` 中间件。
+/// 主体经 [`Principal`] 提取器加载（应用主体优先，其次用户 Session），
+/// 调用方须先在外层挂载 `session`（以及可选 `app_auth`）中间件。
 pub async fn require_permission(
     State(required): State<&'static str>,
     req: Request,
     next: Next,
 ) -> Result<Response> {
     let (mut parts, body) = req.into_parts();
-    // 必须用 Session 提取器：它会从签名 cookie / Redis 实际加载会话数据。直接读 extensions
-    // 里的 Session 只会拿到 session 中间件放入的空壳（iat==0），导致已登录用户也恒被拒（fail-closed）。
-    let session = Session::from_request_parts(&mut parts, &()).await?;
-    session.require_permission(required)?;
+    let principal = Principal::from_request_parts(&mut parts, &()).await?;
+    principal.require_permission(required)?;
     Ok(next.run(Request::from_parts(parts, body)).await)
 }

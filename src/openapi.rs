@@ -90,7 +90,7 @@ mod tests {
         let paths = &doc.paths.paths;
         assert!(paths.contains_key("/healthz"));
         assert!(paths.contains_key("/readyz"));
-        assert!(paths.contains_key("/users/login/token"));
+        assert!(paths.contains_key("/users/login/challenge"));
         assert!(paths.contains_key("/users/login"));
         assert!(paths.contains_key("/users/me"));
         assert!(paths.contains_key("/users/refresh"));

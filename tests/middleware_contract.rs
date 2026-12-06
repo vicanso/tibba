@@ -122,7 +122,7 @@ async fn csrf_middleware_enforces_cookie_requests_and_exempts_pure_bearer() {
     let blocked_resp = app.clone().oneshot(blocked_req).await.expect("oneshot");
     assert_eq!(blocked_resp.status(), StatusCode::FORBIDDEN);
 
-    // 纯 API Key / Bearer 请求（不带 Cookie）豁免 CSRF
+    // 纯 Bearer 用户令牌请求（不带 Cookie）豁免 CSRF
     let api_req = Request::builder()
         .method(Method::POST)
         .uri("/mutate")

@@ -14,14 +14,17 @@
 
 //! tibba-auth
 //!
-//! 统一认证与授权 crate：提供基于签名 Cookie + Redis 存储的 Session 会话管理，
-//! 以及基于角色和通配符权限码的路由提取器与中间件。
+//! 统一认证与授权 crate：提供请求主体（[`Principal`]）、Cookie / Bearer 双通道 Redis
+//! 用户会话管理，以及基于角色和通配符权限码的路由提取器与中间件。
 
+pub mod principal;
 pub mod rbac;
 pub mod session;
 
+pub use principal::{AppPrincipal, Principal};
 pub use rbac::require_permission;
 pub use session::{
-    AdminSession, Error, Role, Session, SessionParams, SessionResponse, UserSession,
-    permission_grants, revoke_role_sessions, revoke_user_sessions, session as session_middleware,
+    AdminSession, Error, Role, Session, SessionParams, SessionResponse, SessionTransport,
+    UserSession, extract_bearer_token, permission_grants, revoke_role_sessions,
+    revoke_user_sessions, session as session_middleware,
 };
