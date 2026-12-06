@@ -237,6 +237,41 @@ pub fn must_get_rate_limit_config() -> RateLimitConfig {
         .unwrap_or_else(|| panic!("rate_limit config not initialized"))
 }
 
+fn default_job_concurrency() -> usize {
+    4
+}
+
+/// 异步任务队列 worker 配置。
+#[derive(Debug, Clone, Copy, Deserialize, Validate)]
+pub struct JobConfig {
+    #[serde(default = "default_job_concurrency")]
+    #[validate(range(min = 1, max = 256))]
+    pub concurrency: usize,
+}
+
+impl Default for JobConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: default_job_concurrency(),
+        }
+    }
+}
+
+static JOB_CONFIG: OnceLock<JobConfig> = OnceLock::new();
+
+fn new_job_config(config: &Config) -> Result<JobConfig> {
+    let job_config = config.try_deserialize::<JobConfig>()?;
+    job_config.validate().map_err(config_error)?;
+    Ok(job_config)
+}
+
+/// 返回全局初始化的 `[job]` 配置；未初始化时 panic。
+pub fn must_get_job_config() -> JobConfig {
+    *JOB_CONFIG
+        .get()
+        .unwrap_or_else(|| panic!("job config not initialized"))
+}
+
 static BASIC_CONFIG: OnceLock<BasicConfig> = OnceLock::new();
 
 fn validate_trusted_proxies(proxies: &[String]) -> std::result::Result<(), ValidationError> {
@@ -385,6 +420,11 @@ pub fn init_config() -> Result<()> {
     RATE_LIMIT_CONFIG
         .set(rate_limit_config)
         .map_err(|_| config_error("rate_limit config init failed"))?;
+
+    let job_config = new_job_config(&app_config.sub_config("job"))?;
+    JOB_CONFIG
+        .set(job_config)
+        .map_err(|_| config_error("job config init failed"))?;
 
     Ok(())
 }

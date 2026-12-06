@@ -14,7 +14,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use tibba::{app_ctx, config, logger, metrics, router};
+use tibba::{app_ctx, config, jobs, logger, metrics, router};
 use tibba_middleware::{Cors, MiddlewareOptions, MiddlewareStackParams, apply_middleware_stack};
 use tibba_runtime::{install_shutdown_signal, shutdown_token};
 use tibba_util::is_production;
@@ -76,6 +76,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     bootstrap_super_admins(ctx.pool).await?;
     // 启动前业务钩子：在连接池就绪后、对外提供服务前按优先级顺序执行（fail-fast）
     tibba_runtime::run_before_tasks().await?;
+    jobs::register_jobs_and_schedules(ctx.pool, ctx.cache)?;
+    let job_workers = tibba_model::job::start(ctx.pool, config::must_get_job_config().concurrency);
+    let mut scheduler = tibba_runtime::run_scheduler_jobs().await?;
 
     let basic_config = config::must_get_basic_config();
     let app = router::new_router(ctx)?;
@@ -131,7 +134,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     })
     .await?;
 
-    // HTTP 已优雅排空后先运行业务关闭钩子（连接池仍存活），再关闭底层连接池
+    // 严格停机顺序：
+    // 1. 停止接收 HTTP 并排空在途请求（上面 axum::serve 已返回）
+    // 2. 停止定时调度器
+    // 3. 停止异步任务 worker 并等待在途任务（上限 15s）
+    // 4. 运行业务关闭钩子（连接池仍存活）
+    // 5. 关闭连接池
+    if let Err(e) = scheduler.shutdown().await {
+        warn!(target: LOG_TARGET, error = %e, "scheduler shutdown failed");
+    }
+    job_workers
+        .shutdown(std::time::Duration::from_secs(15))
+        .await;
     if let Err(e) = tibba_runtime::run_after_tasks().await {
         warn!(target: LOG_TARGET, error = %e, "run after tasks failed");
     }

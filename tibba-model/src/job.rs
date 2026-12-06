@@ -383,6 +383,13 @@ impl JobQueue {
         Ok(stats)
     }
 
+    /// 采样并上报死信队列深度指标 `job_queue_depth{status="dead"}`，返回当前死信条数。
+    pub async fn report_dead_job_metrics(&self) -> Result<i64> {
+        let stats = self.stats().await?;
+        gauge!(METRIC_QUEUE_DEPTH, "status" => "dead").set(stats.dead as f64);
+        Ok(stats.dead)
+    }
+
     /// 分页列出死信任务（按 id 倒序，最近的在前）。`limit` 已由调用方收敛上限。
     pub async fn list_dead(&self, limit: i64, offset: i64) -> Result<Vec<DeadJob>> {
         let rows = sqlx::query_as(

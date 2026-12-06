@@ -14,6 +14,7 @@
 
 pub mod app_ctx;
 pub mod config;
+pub mod jobs;
 pub mod logger;
 pub mod metrics;
 pub mod models;

@@ -50,8 +50,8 @@ tibba-config = { workspace = true }
 tibba-crypto = { workspace = true }
 tibba-error = { workspace = true }
 tibba-middleware = { workspace = true }
-tibba-model = { workspace = true }
-tibba-runtime = { workspace = true }
+tibba-model = { workspace = true, features = ["job"] }
+tibba-runtime = { workspace = true, features = ["scheduler"] }
 tibba-util = { workspace = true, features = ["http"] }
 time = { workspace = true }
 tokio = { workspace = true }
