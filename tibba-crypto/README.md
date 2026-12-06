@@ -2,7 +2,7 @@
 
 **密码学**
 
-> **分层**：核心（Core）— REST 脚手架底座，优先发布
+> **分层**：核心（Core）— REST 脚手架底座
 
 提供密码哈希（Argon2id + Pepper）、密钥轮换 HMAC 签名（KeyGrip）与字段级对称加密（AES-256-GCM）。
 
@@ -15,11 +15,6 @@
 ## 依赖
 
 依赖：tibba-error
-
-## 在工作区中的位置
-
-- 版本：与 workspace 统一（`version.workspace = true`，当前见根 `Cargo.toml` `[workspace.package]`）
-- 发布：见 `scripts/publish.sh`（`core` / `ext` 分组）
 
 ## 相关文档
 

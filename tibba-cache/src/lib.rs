@@ -17,29 +17,20 @@
 //! ## 热点路径约定（调用方应优先复用本 crate）
 //! | 场景 | 推荐 API | 说明 |
 //! |------|----------|------|
-//! | Session | `RedisCache` + 前缀 `session:` | 中间件层已用，勿在 handler 再绕过 |
-//! | API Key 校验 | `get_or_set` + 短 TTL | 避免每次请求查 DB；`Option<T>` 顺带负缓存挡无效令牌 |
+//! | Session | `RedisCache` + 前缀 `ss:` | 中间件层已用，勿在 handler 再绕过 |
+//! | 应用凭证校验 | `get_or_set` + 短 TTL + 负缓存 | 变更时删除缓存键立即生效 |
 //! | 回源合并 | `get_or_set` | 进程内 singleflight，热点 key 失效时不打穿数据库 |
 //! | 登录防爆破 | `incr` 固定窗口 | 见 `login_guard` / `RedisIpRateLimit` |
-//! | Feature flag | `TwoLevelStore` | `tibba-feature` 的 `with_local_cache` opt-in；L1 对齐边界保一致性、L2 抖动防雪崩 |
 //! | 分布式锁（任务去重） | `lock` | 定时任务 singleton；**只靠 TTL 释放，无 unlock**（见 `RedisCache::lock`） |
 //! | 分布式锁（互斥临界区） | `lock_with_token` + `unlock` | 带属主令牌，Lua CAS 释放，只删自己的锁 |
 //! | 精确限流 | `rate_limit_sliding` | Redis 滑动窗口，跨实例共享配额，无固定窗口的边界双倍效应 |
 //! | 自定义原子操作 | `eval` | Lua 脚本（EVALSHA + 自动回退），见 `script` 模块 |
-//! | **长阻塞**（BRPOP） | [`RedisClient::dedicated_blocking_conn`]`(max_block)` | **不归池** + **按 max_block 设置 response timeout** |
-//! | 专用短写（reply loop） | [`RedisClient::dedicated_command_conn`] | 不归池，显式 5s response timeout |
-//!
-//! ### 池化 vs 专用阻塞连接（两件事必须一起解决）
-//! 1. **不归池**：`BRPOP` 不能占 deadpool slot → `dedicated_*`
-//! 2. **覆盖 redis 默认 500ms response timeout**：否则 `BRPOP` 阻塞 2s 会 `timed out`
-//!    → `dedicated_blocking_conn(max_block)` 把最长阻塞做进签名，自动
-//!    `response_timeout = max_block + 1s`（`max_block == 0` 则关闭超时）
 //!
 //! ## URI 参数（`redis://host:6379?k=v`，时长用 humantime，如 `5s` / `200ms`）
 //! | 参数 | 默认 | 说明 |
 //! |------|------|------|
 //! | `pool_size` | `10` | 连接池大小 |
-//! | `connection_timeout` | `3s` | 建连超时（池化 + 专用连接同时生效） |
+//! | `connection_timeout` | `3s` | 建连超时 |
 //! | `wait_timeout` | `3s` | 从池中等待可用连接的超时 |
 //! | `recycle_timeout` | `300ms` | 归还前健康检测（PING）超时 |
 //! | `idle_timeout` | `10m` | 空闲超过即丢弃，不复用 |
@@ -387,21 +378,15 @@ pub(crate) const LOG_TARGET: &str = "tibba:cache";
 pub use redis;
 
 mod cache;
-mod invalidation;
 mod pool;
 mod revocation;
 mod script;
 mod single_flight;
-mod ttl_fifo_store;
-mod two_level_store;
 
 pub use cache::*;
-pub use invalidation::*;
 pub use pool::*;
 pub use revocation::*;
 pub use script::*;
-pub use ttl_fifo_store::*;
-pub use two_level_store::*;
 
 #[cfg(test)]
 mod tests {

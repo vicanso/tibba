@@ -1,6 +1,5 @@
 #!/bin/bash
-# 统一升版本：只改根 Cargo.toml 的 [workspace.package] version，
-# 并同步各成员 path 依赖里的 version = "..."（crates.io 发布需要）。
+# 统一升版本：只改根 Cargo.toml 的 [workspace.package] version。
 set -euo pipefail
 
 NEW_VERSION="${1:?用法: $0 <新版本号>  例如: $0 0.2.3}"
@@ -27,15 +26,6 @@ awk -v ver="$NEW_VERSION" '
 ' "$ROOT_TOML" > "$ROOT_TOML.tmp"
 mv "$ROOT_TOML.tmp" "$ROOT_TOML"
 echo "workspace.package.version -> ${NEW_VERSION}"
-
-# path 依赖上的 version 必须与被依赖 crate 的 package version 一致（publish 用）
-for toml in "$ROOT"/Cargo.toml "$ROOT"/tibba-*/Cargo.toml; do
-    # 只改 tibba-* path 依赖行里的 version，不动第三方 crate
-    if grep -q 'tibba-[a-z0-9-]* = {.*version = "' "$toml" 2>/dev/null; then
-        sed -i '' -E "s/(tibba-[a-z0-9-]+ = \{[^}]*version = \")[^\"]+\"/\1${NEW_VERSION}\"/" "$toml"
-        echo "updated path dep versions in $toml"
-    fi
-done
 
 # 变量名后紧跟中文全角字符时必须加花括号：
 # macOS 自带 bash 3.2 在非 UTF-8 locale 下会把高位字节当作合法标识符字符，

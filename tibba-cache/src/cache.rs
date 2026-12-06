@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{Error, RedisClient, RedisClientConn, RedisDedicatedConn, RedisSnafu, SerdeJsonSnafu};
+use super::{Error, RedisClient, RedisClientConn, RedisSnafu, SerdeJsonSnafu};
 use redis::{AsyncCommands, cmd, pipe};
 use serde::{Serialize, de::DeserializeOwned};
 use snafu::ResultExt;
@@ -33,7 +33,7 @@ pub(super) fn ttl_to_millis(ttl: Duration) -> u64 {
 ///
 /// `Clone` 很廉价：只有一个 `Duration`、一个前缀 `String` 和一个 `&'static`
 /// 连接池引用，不复制任何连接。需要「同一个池、不同 TTL / 前缀」的视图时
-/// （例如把它交给 [`crate::TwoLevelStore`]）克隆一份再链式改写即可。
+/// 克隆一份再链式改写即可。
 #[derive(Clone)]
 pub struct RedisCache {
     /// 缓存条目的默认过期时长
@@ -45,22 +45,10 @@ pub struct RedisCache {
 }
 
 impl RedisCache {
-    /// 从连接池借用连接（短命令）。长阻塞请用 [`Self::dedicated_blocking_conn`]。
+    /// 从连接池借用连接（短命令）。
     #[inline]
     pub async fn conn(&self) -> Result<RedisClientConn> {
         self.client.conn().await
-    }
-
-    /// 阻塞读专用连接。`max_block` 与 `BRPOP` timeout 对齐，见 [`RedisClient::dedicated_blocking_conn`]。
-    #[inline]
-    pub async fn dedicated_blocking_conn(&self, max_block: Duration) -> Result<RedisDedicatedConn> {
-        self.client.dedicated_blocking_conn(max_block).await
-    }
-
-    /// 短命令专用写连接（reply_loop），见 [`RedisClient::dedicated_command_conn`]。
-    #[inline]
-    pub async fn dedicated_command_conn(&self) -> Result<RedisDedicatedConn> {
-        self.client.dedicated_command_conn().await
     }
 
     /// 底层 [`RedisClient`] 引用。

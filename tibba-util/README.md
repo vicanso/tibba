@@ -2,7 +2,7 @@
 
 **通用工具**
 
-> **分层**：核心（Core）— REST 脚手架底座，优先发布
+> **分层**：核心（Core）— REST 脚手架底座
 
 时间、URI、HTTP 辅助、环境判断等横切小工具，以及 `validator` crate
 的自定义校验器。
@@ -47,11 +47,6 @@ tibba-util = { version = "0.3.0", default-features = false }
 ## 依赖
 
 依赖：tibba-error
-
-## 在工作区中的位置
-
-- 版本：与 workspace 统一（`version.workspace = true`，当前见根 `Cargo.toml` `[workspace.package]`）
-- 发布：见 `scripts/publish.sh`（`core` / `ext` 分组）
 
 ## 相关文档
 

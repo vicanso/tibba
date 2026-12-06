@@ -419,7 +419,7 @@ mod tests {
     /// 旧实现用 `split_once`（第一个 `@`），于是
     /// `redis://user:p@ss@host:6379` 被解析成 password=`p`、host=`ss@host:6379`——
     /// 主机名整个是错的，`endpoint()` / `host_strings()` 会把连接指向一个不存在
-    /// 的地址（`tibba-opendal` 的 S3 endpoint 正是这么取的），且全程没有报错。
+    /// 的地址（例如对象存储 S3 endpoint 的解析场景），且全程没有报错。
     #[test]
     fn unescaped_at_in_password_splits_on_last_separator() {
         let parsed = parse_uri::<HashMap<String, String>>("redis://user:p@ss@host:6379").unwrap();

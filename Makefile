@@ -2,10 +2,6 @@ bump:
 	@test -n "$(v)" || (echo "用法: make bump v=0.2.0" && exit 1)
 	./bump_version.sh $(v)
 
-# 发布到 crates.io：make publish / make publish p=core / make publish p=standard / make publish p=tibba-error
-publish:
-	./scripts/publish.sh $(p)
-
 # 派生新项目：复制本仓库并改名（详见 docs/scaffold.md）
 # make init name=my-app dest=~/github
 init:
@@ -31,7 +27,7 @@ dev-full:
 run:
 	RUST_ENV=$${RUST_ENV:-dev} cargo run $(if $(features),--features $(features),)
 
-.PHONY: bump publish init lint fmt dev dev-full run mermaid release
+.PHONY: bump init lint fmt dev dev-full run mermaid release
 
 mermaid:
 	cargo run --bin generate-mermaid

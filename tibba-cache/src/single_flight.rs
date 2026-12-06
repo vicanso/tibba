@@ -19,7 +19,7 @@
 //!
 //! 1. **缓存击穿**：热点 key 失效的那一瞬，所有并发请求同时发现未命中，一起回源。
 //!    数据库看到的是一根尖峰，而缓存本来就是为了削掉它。
-//! 2. **忘了做**：`tibba-cache` 自己的热点路径约定表里写着「API Key 校验 →
+//! 2. **忘了做**：`tibba-cache` 自己的热点路径约定表里写着「应用凭证校验 →
 //!    短 TTL 缓存 → 避免每次请求查 DB」，但因为没有现成的 API，实际实现里
 //!    每个请求仍在打两次数据库。没有顺手可用的东西，约定就只是约定。
 //!
@@ -85,10 +85,10 @@ impl RedisCache {
     /// 一串无效 ID（或无效令牌）会每次都打到数据库，成了一个免费的放大器。
     ///
     /// ```ignore
-    /// // 无效令牌的查询结果（None）同样被缓存，挡住无效令牌洪水
-    /// let auth: Option<ApiKeyAuth> = cache
-    ///     .get_or_set("apikey:<hash>", Some(Duration::from_secs(30)), || async {
-    ///         Ok(ApiKeyModel::new().find_active_by_hash(pool, hash).await?)
+    /// // 无效应用凭证的查询结果（None）同样被缓存，挡住无效请求洪水
+    /// let auth: Option<AppCredential> = cache
+    ///     .get_or_set("app:cred:<app_id>", Some(Duration::from_secs(60)), || async {
+    ///         Ok(AppModel::new().find_active_by_id(pool, app_id).await?)
     ///     })
     ///     .await?;
     /// ```

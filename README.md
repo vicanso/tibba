@@ -2,7 +2,7 @@
 
 基于 **Axum + PostgreSQL + Redis** 的轻量级 Rust REST HTTP Server 脚手架。
 
-Workspace 内聚为 **11 个 `tibba-*` crate**（7 个 Core + 4 个 Standard）；依赖关系图见 [modules.md](docs/modules.md)。业务模型与路由放在主应用 `src/` 中，可直接按业务定制。
+Workspace 内聚为 **10 个 `tibba-*` crate**（7 个 Core + 3 个 Standard）；依赖关系图见 [modules.md](docs/modules.md)。业务模型与路由放在主应用 `src/` 中，可直接按业务定制。
 
 ## 架构速览
 
@@ -117,15 +117,9 @@ make init name=my-app dest=~/github    # 复制仓库并改名
 | `otel` | OpenTelemetry 分布式追踪（入站 W3C 上下文传播与 OTLP 导出） |
 | `full` | 启用全部可选 feature |
 
-## 分层与发布
+## 模块分层
 
-Workspace 分为 **Core（7 crates）** 与 **Standard（4 crates）**，详细说明见 [crates.md](docs/crates.md)：
-
-```bash
-./scripts/publish.sh core      # 仅核心层
-./scripts/publish.sh standard  # 仅标准层（需核心已发布）
-./scripts/publish.sh           # core → standard 依次发布
-```
+Workspace 分为 **Core（7 crates）** 与 **Standard（3 crates）**，作为单向依赖边界（Core 不反向依赖 Standard），详细说明见 [crates.md](docs/crates.md)。
 
 ## Docker
 

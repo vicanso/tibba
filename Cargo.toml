@@ -86,7 +86,6 @@ members = [
     "tibba-error",
     "tibba-middleware",
     "tibba-model",
-    "tibba-opendal",
     "tibba-request",
     "tibba-runtime",
     "tibba-util",
@@ -131,9 +130,6 @@ metrics-exporter-prometheus = { version = "0.19.0", default-features = false }
 mime = "0.3.18"
 nanoid = "0.5.0"
 num_cpus = "1.17.0"
-opendal = { version = "0.59.5", default-features = false, features = [
-    "layers-mime-guess",
-] }
 opentelemetry = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
     "http-proto",
@@ -176,15 +172,15 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 subtle = "2.6.1"
 substring = "1.4.5"
-tibba-auth = { path = "./tibba-auth", version = "0.3.0" }
-tibba-cache = { path = "./tibba-cache", version = "0.3.0" }
-tibba-config = { path = "./tibba-config", version = "0.3.0" }
-tibba-crypto = { path = "./tibba-crypto", version = "0.3.0" }
-tibba-error = { path = "./tibba-error", version = "0.3.0" }
-tibba-middleware = { path = "./tibba-middleware", version = "0.3.0" }
-tibba-model = { path = "./tibba-model", version = "0.3.0" }
-tibba-runtime = { path = "./tibba-runtime", version = "0.3.0" }
-tibba-util = { path = "./tibba-util", version = "0.3.0", default-features = false }
+tibba-auth = { path = "./tibba-auth" }
+tibba-cache = { path = "./tibba-cache" }
+tibba-config = { path = "./tibba-config" }
+tibba-crypto = { path = "./tibba-crypto" }
+tibba-error = { path = "./tibba-error" }
+tibba-middleware = { path = "./tibba-middleware" }
+tibba-model = { path = "./tibba-model" }
+tibba-runtime = { path = "./tibba-runtime" }
+tibba-util = { path = "./tibba-util", default-features = false }
 time = { version = "0.3.55", features = ["serde", "formatting"] }
 tokio = { version = "1.54.1", features = [
     "macros",

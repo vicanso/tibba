@@ -97,14 +97,11 @@ impl SessionParams {
 }
 
 /// 撤销标记的 TTL：与 Session TTL 一致——过了这个时间，被它针对的旧 Session 本身也已过期。
-///
-/// 同一套标记也被 JWT access token 校验复用（见 `tibba_cache::is_credential_revoked`），
-/// 因此要求 Session TTL 不短于 JWT access TTL（默认 7 天 vs 15 分钟）。
 fn revocation_ttl(params: &SessionParams) -> Duration {
     Duration::from_secs(params.ttl.max(1) as u64)
 }
 
-/// 使某用户**此前签发**的全部登录凭证（Session 与 JWT access token）失效。
+/// 使某用户**此前签发**的全部登录会话（Session）失效。
 ///
 /// Session 里缓存了登录时的 roles / groups / permissions，且 Redis 中没有
 /// 「用户 → Session 列表」的索引。此前后台禁用账号、收回角色或用户重置密码后，
@@ -121,9 +118,9 @@ pub async fn revoke_user_sessions(
     Ok(())
 }
 
-/// 使持有该角色的所有用户此前签发的登录凭证失效。
+/// 使持有该角色的所有用户此前签发的登录会话失效。
 ///
-/// 用于收回角色的权限（撤销授予、删除权限点）：Session / JWT 中缓存的权限并集
+/// 用于收回角色的权限（撤销授予、删除权限点）：Session 中缓存的权限并集
 /// 不会自动更新，受影响的用户需重新登录以拿到收窄后的权限。
 pub async fn revoke_role_sessions(
     cache: &RedisCache,

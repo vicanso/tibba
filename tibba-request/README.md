@@ -2,7 +2,7 @@
 
 **出站 HTTP / SSE 客户端**
 
-> **分层**：核心（Core）— REST 脚手架底座，优先发布
+> **分层**：核心（Core）— REST 脚手架底座
 
 基于 `Arc` 共享只读配置（可低成本 `Clone` 复用连接池）的链式 `ClientBuilder` / `Client` 与 `Params` 构造器：
 
@@ -20,11 +20,6 @@
 ## 依赖
 
 依赖：tibba-error, tibba-util
-
-## 在工作区中的位置
-
-- 版本：与 workspace 统一（`version.workspace = true`，当前见根 `Cargo.toml` `[workspace.package]`）
-- 发布：见 `scripts/publish.sh`（`core` / `ext` 分组）
 
 ## 相关文档
 

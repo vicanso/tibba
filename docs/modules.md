@@ -28,10 +28,6 @@ graph TD
     model --> error
     model --> util
 
-    opendal --> config
-    opendal --> error
-    opendal --> util
-
     request --> error
     request --> util
 
