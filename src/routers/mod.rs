@@ -17,4 +17,5 @@
 pub mod app;
 pub mod common;
 mod login_guard;
+pub mod note;
 pub mod user;

@@ -69,3 +69,17 @@ cargo clippy --workspace --all-targets --all-features -- --deny=warnings
 cargo test --workspace --all-features
 RUST_ENV=dev cargo run
 ```
+
+---
+
+## 删除示例资源 `Note`
+
+`Note` 仅用于演示完整资源闭环（CRUD、分页/排序/LIKE 转义、validator 校验、幂等、事务性任务入队、`Principal` 双主体授权与 OpenAPI 聚合）。派生新项目开始正式业务开发时，按以下清单移除即可：
+
+1. 删除迁移文件 [migrations/20261206000003_notes.sql](../migrations/20261206000003_notes.sql)（若已运行过迁移则新增一个 `DROP TABLE notes` 迁移）。
+2. 删除模型 [src/models/note.rs](../src/models/note.rs) 及 [src/models/mod.rs](../src/models/mod.rs) 中的 `pub mod note;`。
+3. 删除路由 [src/routers/note.rs](../src/routers/note.rs) 及 [src/routers/mod.rs](../src/routers/mod.rs) 中的 `pub mod note;`。
+4. 在 [src/router.rs](../src/router.rs) 移除 `/notes` 路由挂载；在 [src/openapi.rs](../src/openapi.rs) 移除 `crate::routers::note::openapi()` 合并。
+5. 在 [src/jobs.rs](../src/jobs.rs) 移除 `JOB_NOTE_CREATED` / `NoteCreatedHandler` / `register_note_handler` 与 `notes` 表的定期清理分支。
+6. 在 [src/routers/user.rs](../src/routers/user.rs) 的 `permissions_for_roles` 中移除 `note:*`、`note:read`、`note:write`。
+7. 删除集成测试 [tests/notes.rs](../tests/notes.rs)。

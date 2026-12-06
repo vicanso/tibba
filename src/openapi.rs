@@ -59,6 +59,7 @@ pub fn build_openapi(api_prefix: Option<&str>) -> utoipa::openapi::OpenApi {
     doc.servers = Some(vec![ServerBuilder::new().url(url).build()]);
     doc.merge(crate::routers::common::openapi());
     doc.merge(crate::routers::app::openapi());
+    doc.merge(crate::routers::note::openapi());
     doc.merge(crate::routers::user::openapi());
     doc
 }

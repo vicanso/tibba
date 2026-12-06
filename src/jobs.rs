@@ -19,13 +19,84 @@ use std::sync::Arc;
 use std::time::Duration;
 use tibba_cache::RedisCache;
 use tibba_error::Error as BaseError;
-use tibba_model::job::JobQueue;
+use tibba_model::job::{BoxFuture, JobContext, JobHandler, JobQueue, register_handler};
 use tibba_runtime::{TryLock, register_job_task, singleton_cron_job};
 use tracing::{info, warn};
 
 const LOG_TARGET: &str = "tibba:jobs";
 
+/// 示例事件任务：`note_created`。
+pub const JOB_NOTE_CREATED: &str = "note_created";
+
 type Result<T> = std::result::Result<T, BaseError>;
+
+/// 示例任务处理器：按 `note_id` 结合 Redis 锁幂等处理 `note_created` 事件。
+pub struct NoteCreatedHandler {
+    cache: &'static RedisCache,
+}
+
+impl NoteCreatedHandler {
+    #[must_use]
+    pub fn new(cache: &'static RedisCache) -> Self {
+        Self { cache }
+    }
+}
+
+impl JobHandler for NoteCreatedHandler {
+    fn job_type(&self) -> &'static str {
+        JOB_NOTE_CREATED
+    }
+
+    fn handle(&self, ctx: JobContext) -> BoxFuture<'_, Result<()>> {
+        Box::pin(async move {
+            let note_id = ctx
+                .payload
+                .get("note_id")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| {
+                    BaseError::new("missing note_id in note_created payload")
+                        .with_category("job")
+                        .with_status(400)
+                })?;
+
+            // 通过 Redis 短锁演示「至少一次投递」下按业务键做幂等去重
+            let idem_key = format!("job:note_created:{note_id}");
+            let first_seen = self
+                .cache
+                .lock(&idem_key, Some(Duration::from_secs(86400)))
+                .await?;
+            if !first_seen {
+                info!(
+                    target: LOG_TARGET,
+                    job_id = ctx.id,
+                    note_id,
+                    "duplicate note_created job skipped",
+                );
+                return Ok(());
+            }
+
+            let created_by = ctx
+                .payload
+                .get("created_by")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            info!(
+                target: LOG_TARGET,
+                job_id = ctx.id,
+                attempt = ctx.attempt,
+                note_id,
+                created_by,
+                "processed note_created job",
+            );
+            Ok(())
+        })
+    }
+}
+
+/// 单独注册 `note_created` 处理器（供启动入口与集成测试复用）。
+pub fn register_note_handler(cache: &'static RedisCache) {
+    register_handler(Arc::new(NoteCreatedHandler::new(cache)));
+}
 
 /// 构造由 `RedisCache::lock` 驱动的集群单例任务分布式锁回调（Redis 异常时返回 `false` 跳过执行）。
 #[must_use]
@@ -54,7 +125,16 @@ pub async fn purge_expired_soft_deleted(pool: &PgPool) -> Result<u64> {
     .map_err(|source| tibba_model::Error::Sqlx { source })?
     .rows_affected();
 
-    Ok(apps_deleted)
+    let notes_deleted = sqlx::query(
+        "DELETE FROM notes \
+         WHERE deleted_at IS NOT NULL AND deleted_at < NOW() - INTERVAL '30 days'",
+    )
+    .execute(pool)
+    .await
+    .map_err(|source| tibba_model::Error::Sqlx { source })?
+    .rows_affected();
+
+    Ok(apps_deleted + notes_deleted)
 }
 
 /// 采集当前死信任务数并写入 metrics gauge（`job_queue_depth{status="dead"}`）。
@@ -67,6 +147,8 @@ pub fn register_jobs_and_schedules(
     pool: &'static PgPool,
     cache: &'static RedisCache,
 ) -> Result<()> {
+    register_note_handler(cache);
+
     let lock = make_redis_try_lock(cache);
 
     let purge_job = singleton_cron_job(

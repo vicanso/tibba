@@ -85,14 +85,14 @@ fn ensure_enabled(user: &User) -> Result<()> {
     }
 }
 
-/// 根据用户持有的角色派生会话权限码集合（`su` 授予 `*`，`admin` 授予 `app:*`）。
+/// 根据用户持有的角色派生会话权限码集合（`su` 为 `*`，`admin` 为 `app:*` + `note:*`，普通已登录用户授予 `note:read` / `note:write`）。
 fn permissions_for_roles(roles: &[String]) -> Vec<String> {
     if roles.iter().any(|r| r == ROLE_SUPER_ADMIN) {
         vec!["*".to_string()]
     } else if roles.iter().any(|r| r == ROLE_ADMIN) {
-        vec!["app:*".to_string()]
+        vec!["app:*".to_string(), "note:*".to_string()]
     } else {
-        Vec::new()
+        vec!["note:read".to_string(), "note:write".to_string()]
     }
 }
 

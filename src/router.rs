@@ -19,6 +19,7 @@ use crate::config::{RateLimitConfig, must_get_basic_config, must_get_rate_limit_
 use crate::metrics::metrics_handler;
 use crate::routers::app::{AppRouterParams, new_app_router};
 use crate::routers::common::{CommonRouterParams, ReadinessCheck, new_common_router};
+use crate::routers::note::{NoteRouterParams, new_note_router};
 use crate::routers::user::{UserRouterParams, new_user_router};
 use axum::Router;
 use axum::middleware::from_fn_with_state;
@@ -55,6 +56,7 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
 
     let common_router = new_common_router(CommonRouterParams::new(state).with_readiness(readiness));
     let app_router = new_app_router(AppRouterParams::new(params.secret, pool, cache));
+    let note_router = new_note_router(NoteRouterParams::new(pool, cache));
     let user_router = new_user_router(UserRouterParams::new(params.secret, pool, cache));
     let api_rate_limit = RedisRateLimit::new(cache, "api", Duration::from_secs(60))
         .with_user_max(params.rate_limit.user)
@@ -67,6 +69,7 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
         // 前端启动时调用一次拿 CSRF token，后续状态变更请求把 token 放进 X-CSRF-Token header
         .route("/csrf/token", get(csrf_token))
         .nest("/apps", app_router)
+        .nest("/notes", note_router)
         .nest("/users", user_router)
         .merge(common_router)
         .layer(from_fn_with_state(api_rate_limit, redis_rate_limit));
