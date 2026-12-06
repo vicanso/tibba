@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use axum_extra::extract::cookie::Key;
+use ipnet::IpNet;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::fmt;
@@ -63,6 +64,41 @@ fn redact_secret(value: &str) -> &'static str {
     if value.is_empty() { "" } else { "[REDACTED]" }
 }
 
+/// 同时支持 TOML 字符串数组与环境变量逗号分隔列表。
+fn deserialize_string_list<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct ListVisitor;
+    impl<'de> serde::de::Visitor<'de> for ListVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a sequence of strings or a comma-separated string")
+        }
+
+        fn visit_str<E>(self, v: &str) -> std::result::Result<Self::Value, E> {
+            Ok(v.split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect())
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut out = Vec::new();
+            while let Some(item) = seq.next_element::<String>()? {
+                out.push(item);
+            }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_any(ListVisitor)
+}
+
 /// 基础应用配置。
 #[derive(Clone, Default, Validate, Deserialize)]
 pub struct BasicConfig {
@@ -98,6 +134,10 @@ pub struct BasicConfig {
     /// Prometheus `/metrics` 接口抓取密钥（`Authorization: Bearer <token>`）；生产推荐设置
     #[serde(default)]
     pub metrics_token: Option<String>,
+    /// 显式声明的可信反向代理 CIDR/IP 列表（默认空，只认 TCP 对端 IP）
+    #[serde(default, deserialize_with = "deserialize_string_list")]
+    #[validate(custom(function = "validate_trusted_proxies"))]
+    pub trusted_proxies: Vec<String>,
 }
 
 impl fmt::Debug for BasicConfig {
@@ -120,6 +160,7 @@ impl fmt::Debug for BasicConfig {
                 "metrics_token",
                 &self.metrics_token.as_deref().map(redact_secret),
             )
+            .field("trusted_proxies", &self.trusted_proxies)
             .finish()
     }
 }
@@ -135,9 +176,26 @@ impl BasicConfig {
             Cow::Borrowed(&self.listen)
         }
     }
+
+    /// 将 `trusted_proxies` 解析为归一化后的 `IpNet` 列表。
+    pub fn trusted_proxy_nets(&self) -> Result<Vec<IpNet>> {
+        self.trusted_proxies
+            .iter()
+            .map(|item| tibba_util::parse_ip_net(item).map_err(config_error))
+            .collect()
+    }
 }
 
 static BASIC_CONFIG: OnceLock<BasicConfig> = OnceLock::new();
+
+fn validate_trusted_proxies(proxies: &[String]) -> std::result::Result<(), ValidationError> {
+    for item in proxies {
+        if tibba_util::parse_ip_net(item).is_err() {
+            return Err(ValidationError::new("invalid trusted proxy cidr"));
+        }
+    }
+    Ok(())
+}
 
 /// 校验 basic.secret：生产环境禁止使用脚手架自带的开发示例值。
 fn validate_basic_secret(secret: &str) -> Result<(), ValidationError> {
@@ -323,5 +381,42 @@ mod tests {
         let session_dbg = format!("{session:?}");
         assert!(!session_dbg.contains("session-secret"), "{session_dbg}");
         assert!(session_dbg.contains("[REDACTED]"), "{session_dbg}");
+    }
+
+    #[test]
+    fn trusted_proxies_validation_and_env_parsing() {
+        let valid = BasicConfig {
+            listen: "127.0.0.1:5000".to_string(),
+            secret: "01234567890123456789012345678901".to_string(),
+            trusted_proxies: vec!["10.0.0.0/24".to_string(), "192.168.1.10".to_string()],
+            ..Default::default()
+        };
+        assert!(valid.validate().is_ok());
+        assert_eq!(valid.trusted_proxy_nets().expect("nets").len(), 2);
+
+        let invalid = BasicConfig {
+            listen: "127.0.0.1:5000".to_string(),
+            secret: "01234567890123456789012345678901".to_string(),
+            trusted_proxies: vec!["not-a-cidr".to_string()],
+            ..Default::default()
+        };
+        assert!(invalid.validate().is_err());
+
+        // 逗号分隔字符串（模拟环境变量覆盖）
+        let cfg = Config::builder()
+            .add_toml(
+                r#"
+[basic]
+listen = "127.0.0.1:5000"
+processing_limit = 100
+timeout = "30s"
+secret = "01234567890123456789012345678901"
+trusted_proxies = "10.0.0.0/24, 172.16.0.1"
+"#,
+            )
+            .build()
+            .expect("config");
+        let parsed = new_basic_config(&cfg.sub_config("basic")).expect("deserialize");
+        assert_eq!(parsed.trusted_proxies, vec!["10.0.0.0/24", "172.16.0.1"]);
     }
 }

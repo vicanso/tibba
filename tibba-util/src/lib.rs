@@ -133,6 +133,7 @@ pub fn is_production() -> bool {
 mod datetime;
 #[cfg(feature = "http")]
 mod http;
+mod net;
 mod request;
 mod response;
 mod string;
@@ -143,6 +144,7 @@ mod value;
 pub use datetime::*;
 #[cfg(feature = "http")]
 pub use http::*;
+pub use net::*;
 pub use request::*;
 pub use response::*;
 pub use string::*;

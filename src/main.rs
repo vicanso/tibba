@@ -171,6 +171,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     config::init_config()?;
+    tibba_middleware::set_trusted_proxies(config::must_get_basic_config().trusted_proxy_nets()?);
     metrics::install_recorder()?;
 
     let ctx = app_ctx::init().await?;

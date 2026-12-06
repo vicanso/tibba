@@ -13,10 +13,14 @@
 // limitations under the License.
 
 use axum::extract::{ConnectInfo, FromRequestParts};
+use axum::http::HeaderMap;
 use axum::http::request::Parts;
+use ipnet::IpNet;
 use snafu::Snafu;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::OnceLock;
 use tibba_error::Error as BaseError;
+use tibba_util::canonicalize_ip_net;
 
 /// 该 crate 所有日志事件的 tracing target。
 /// 可通过 `RUST_LOG=tibba:middleware=info`（或 `debug`）进行过滤。
@@ -106,6 +110,83 @@ pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     })
 }
 
+/// 全局可信反向代理网段集合；未调用 [`set_trusted_proxies`] 时默认为空（仅认 TCP 对端 IP）。
+static TRUSTED_PROXIES: OnceLock<Vec<IpNet>> = OnceLock::new();
+
+/// 设置全局可信反向代理 CIDR 集合（进程启动时调用一次）。
+pub fn set_trusted_proxies(nets: Vec<IpNet>) {
+    let normalized = nets.into_iter().map(canonicalize_ip_net).collect();
+    let _ = TRUSTED_PROXIES.set(normalized);
+}
+
+fn is_in_trusted_proxies(ip: IpAddr, trusted_proxies: &[IpNet]) -> bool {
+    let canonical = ip.to_canonical();
+    trusted_proxies.iter().any(|net| net.contains(&canonical))
+}
+
+/// 按给定可信代理列表从 `peer` 与请求头解析真实客户端 IP。
+///
+/// 规则：
+/// - 若 `peer` 为 `None`，返回 `None`；
+/// - 若 `peer` 不在 `trusted_proxies` 中，忽略一切转发头，直接返回规范化后的 `peer`；
+/// - 若 `peer` 可信，从右往左解析 `X-Forwarded-For`：
+///   跳过属于可信集合的地址，遇到第一个不可信地址立即返回；
+///   遇到无法解析的条目则终止遍历，取其右侧最后一个已解析地址；
+///   全部可信或无 XFF（或最右条目即不可解析）时回退 `X-Real-Ip` → `peer`。
+#[must_use]
+pub fn resolve_client_ip_with_proxies(
+    peer: Option<IpAddr>,
+    headers: &HeaderMap,
+    trusted_proxies: &[IpNet],
+) -> Option<IpAddr> {
+    let peer_ip = peer?.to_canonical();
+    if !is_in_trusted_proxies(peer_ip, trusted_proxies) {
+        return Some(peer_ip);
+    }
+
+    let mut xff_last_valid: Option<IpAddr> = None;
+    let mut xff_stopped_unparseable = false;
+    let xff_headers: Vec<&str> = headers
+        .get_all("X-Forwarded-For")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+
+    'outer: for header_val in xff_headers.into_iter().rev() {
+        for raw_entry in header_val.rsplit(',') {
+            let trimmed = raw_entry.trim();
+            let Ok(parsed) = trimmed.parse::<IpAddr>() else {
+                xff_stopped_unparseable = true;
+                break 'outer;
+            };
+            let canonical = parsed.to_canonical();
+            if !is_in_trusted_proxies(canonical, trusted_proxies) {
+                return Some(canonical);
+            }
+            xff_last_valid = Some(canonical);
+        }
+    }
+
+    if xff_stopped_unparseable && let Some(valid) = xff_last_valid {
+        return Some(valid);
+    }
+
+    headers
+        .get("X-Real-Ip")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .and_then(|s| s.parse::<IpAddr>().ok())
+        .map(|ip| ip.to_canonical())
+        .or(Some(peer_ip))
+}
+
+/// 使用全局可信代理集合解析真实客户端 IP。
+#[must_use]
+pub fn resolve_client_ip(peer: Option<IpAddr>, headers: &HeaderMap) -> Option<IpAddr> {
+    let trusted = TRUSTED_PROXIES.get().map_or(&[][..], Vec::as_slice);
+    resolve_client_ip_with_proxies(peer, headers, trusted)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClientIp(pub IpAddr);
 
@@ -119,59 +200,14 @@ where
         parts: &mut Parts,
         _state: &S,
     ) -> std::result::Result<Self, Self::Rejection> {
-        // 直连对端 IP（TCP 层，客户端无法伪造）
         let peer_ip = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ConnectInfo(addr)| addr.ip());
 
-        // 仅当直连对端是可信来源（回环 / 私网，通常是自己的反向代理 / ingress）时，才采信
-        // 客户端可伪造的 X-Forwarded-For / X-Real-Ip；直连来自公网时一律用对端 IP，
-        // 防止攻击者伪造转发头绕过基于 IP 的限流 / 暴力破解锁定 / 审计记录。
-        let client_ip = if peer_ip.map(is_trusted_proxy).unwrap_or(false) {
-            parts
-                .headers
-                .get("X-Forwarded-For")
-                .and_then(|header| header.to_str().ok())
-                .and_then(|s| s.split(',').next())
-                .map(|s| s.trim())
-                .and_then(|s| s.parse::<IpAddr>().ok())
-                .or_else(|| {
-                    parts
-                        .headers
-                        .get("X-Real-Ip")
-                        .and_then(|header| header.to_str().ok())
-                        .map(|s| s.trim())
-                        .and_then(|s| s.parse::<IpAddr>().ok())
-                })
-                .or(peer_ip)
-        } else {
-            peer_ip
-        };
-
-        // if all attempts fail (result is None), return error
-        client_ip
+        resolve_client_ip(peer_ip, &parts.headers)
             .map(ClientIp)
             .ok_or_else(|| BaseError::new("Client IP address could not be determined"))
-    }
-}
-
-/// 判断直连对端是否为可信反向代理：回环或私网地址视为可信（自有基础设施），
-/// 才据其转发头解析真实客户端 IP。公网对端返回 false，不采信任何转发头。
-///
-/// IPv6 的 ULA（fc00::/7）与 link-local（fe80::/10）用前缀手判，兼容 MSRV 1.83
-/// （`Ipv6Addr::is_unique_local` 等在更高版本才稳定）。
-/// 先做 `ip.to_canonical()`，避免双栈监听下 IPv4-mapped IPv6（如 `::ffff:10.0.0.1`）
-/// 落入公网 IPv6 分支而误判不可信（或绕过代理识别）。
-fn is_trusted_proxy(ip: IpAddr) -> bool {
-    match ip.to_canonical() {
-        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            v6.is_loopback()
-                || (first & 0xfe00) == 0xfc00 // fc00::/7 唯一本地地址
-                || (first & 0xffc0) == 0xfe80 // fe80::/10 链路本地
-        }
     }
 }
 
@@ -209,45 +245,108 @@ pub use tracker::*;
 
 #[cfg(test)]
 mod tests {
-    use super::{BaseError, Error, is_trusted_proxy};
+    use super::{BaseError, Error, resolve_client_ip, resolve_client_ip_with_proxies};
+    use axum::http::{HeaderMap, HeaderValue};
+    use ipnet::IpNet;
+    use pretty_assertions::assert_eq;
     use std::net::IpAddr;
 
-    #[test]
-    fn trusted_proxy_recognizes_private_and_loopback() {
-        // 可信：回环 / 私网 / 链路本地（含双栈 IPv4-mapped IPv6）
-        for ip in [
-            "127.0.0.1",
-            "::1",
-            "10.1.2.3",
-            "172.16.5.6",
-            "192.168.0.1",
-            "169.254.1.1",
-            "fd00::1", // ULA
-            "fe80::1", // link-local
-            "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1",
-            "::ffff:172.16.0.1",
-            "::ffff:192.168.1.1",
-        ] {
-            let parsed: IpAddr = ip.parse().expect("valid trusted ip");
-            assert!(is_trusted_proxy(parsed), "{ip} 应视为可信对端");
-        }
+    fn ip(s: &str) -> IpAddr {
+        s.parse().expect("valid ip")
+    }
+
+    fn net(s: &str) -> IpNet {
+        tibba_util::parse_ip_net(s).expect("valid cidr")
     }
 
     #[test]
-    fn public_peer_is_not_trusted() {
-        // 公网对端：不采信转发头（含公网 IPv4-mapped IPv6）
-        for ip in [
-            "1.1.1.1",
-            "8.8.8.8",
-            "203.0.113.7",
-            "2606:4700::1111",
-            "::ffff:1.1.1.1",
-            "::ffff:8.8.8.8",
-        ] {
-            let parsed: IpAddr = ip.parse().expect("valid public ip");
-            assert!(!is_trusted_proxy(parsed), "{ip} 不应视为可信对端");
-        }
+    fn unconfigured_trusted_proxies_ignores_forwarded_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Forwarded-For", HeaderValue::from_static("1.2.3.4"));
+        headers.insert("X-Real-Ip", HeaderValue::from_static("5.6.7.8"));
+        // 即便是私网对端，未显式配置 trusted_proxies 时也不采信任何转发头
+        assert_eq!(
+            resolve_client_ip(Some(ip("10.0.0.5")), &headers),
+            Some(ip("10.0.0.5"))
+        );
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("127.0.0.1")), &headers, &[]),
+            Some(ip("127.0.0.1"))
+        );
+    }
+
+    #[test]
+    fn trusted_proxy_parses_xff_from_right_to_left() {
+        let proxies = vec![net("10.0.0.0/24")];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "X-Forwarded-For",
+            HeaderValue::from_static("1.2.3.4, 10.0.0.9"),
+        );
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("10.0.0.1")), &headers, &proxies),
+            Some(ip("1.2.3.4"))
+        );
+
+        // 最右不可信直接取最右（左侧伪造垃圾串不被采信）
+        let mut forged = HeaderMap::new();
+        forged.insert(
+            "X-Forwarded-For",
+            HeaderValue::from_static("forged-garbage, 5.6.7.8"),
+        );
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("10.0.0.1")), &forged, &proxies),
+            Some(ip("5.6.7.8"))
+        );
+
+        // 遇到无法解析条目时终止并取其右侧最后一个已解析地址
+        let mut partial_garbage = HeaderMap::new();
+        partial_garbage.insert(
+            "X-Forwarded-For",
+            HeaderValue::from_static("forged-garbage, 10.0.0.9"),
+        );
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("10.0.0.1")), &partial_garbage, &proxies),
+            Some(ip("10.0.0.9"))
+        );
+    }
+
+    #[test]
+    fn handles_ipv4_mapped_ipv6_peer_and_all_trusted_fallback() {
+        let proxies = vec![net("10.0.0.0/24")];
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "X-Forwarded-For",
+            HeaderValue::from_static("1.2.3.4, 10.0.0.9"),
+        );
+        // IPv4-mapped IPv6 对端可命中 IPv4 可信网段
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("::ffff:10.0.0.1")), &headers, &proxies),
+            Some(ip("1.2.3.4"))
+        );
+        // 不可信 IPv4-mapped IPv6 对端直接返回规范 IPv4
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("::ffff:8.8.8.8")), &headers, &proxies),
+            Some(ip("8.8.8.8"))
+        );
+
+        // 全部 XFF 均在可信集合内：回退 X-Real-Ip，再回退 peer
+        let mut all_trusted = HeaderMap::new();
+        all_trusted.insert(
+            "X-Forwarded-For",
+            HeaderValue::from_static("10.0.0.8, 10.0.0.9"),
+        );
+        all_trusted.insert("X-Real-Ip", HeaderValue::from_static("203.0.113.5"));
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("10.0.0.1")), &all_trusted, &proxies),
+            Some(ip("203.0.113.5"))
+        );
+
+        all_trusted.remove("X-Real-Ip");
+        assert_eq!(
+            resolve_client_ip_with_proxies(Some(ip("10.0.0.1")), &all_trusted, &proxies),
+            Some(ip("10.0.0.1"))
+        );
     }
 
     #[test]

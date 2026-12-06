@@ -56,7 +56,7 @@ type Result<T> = std::result::Result<T, Error>;
 ///
 /// # Arguments
 /// * `State(state)` - Application state for processing stats
-/// * `InsecureClientIp(ip)` - Client IP address
+/// * `ClientIp(ip)` - Client IP address
 /// * `req` - The incoming request
 /// * `next` - The next middleware in the chain
 pub async fn stats(

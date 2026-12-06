@@ -21,6 +21,10 @@ secret = "tibba-dev-insecure-secret-do-not-use-in-production"
 # Prometheus /api/metrics 抓取凭证（Bearer Token）；未设置时生产环境仅 AdminSession 可访问。
 # 环境变量：TIBBA_WEB__BASIC__METRICS_TOKEN
 # metrics_token = ""
+# 显式声明的可信反向代理 CIDR/IP 列表（默认空：不采信 X-Forwarded-For / X-Real-Ip）。
+# 部署在 LB / Ingress 之后时必须配置此项，否则限流、防爆破与来源 IP 白名单都将看到代理 IP。
+# 环境变量：TIBBA_WEB__BASIC__TRUSTED_PROXIES="10.0.0.0/24,10.0.1.0/24"
+# trusted_proxies = ["10.0.0.0/24"]
 
 # session config
 [session]

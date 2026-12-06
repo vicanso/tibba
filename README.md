@@ -61,6 +61,7 @@ docker run -d --name tibba-redis -p 6379:6379 redis:7-alpine
 | `TIBBA_WEB__BASIC__CORS_ALLOW_ORIGINS` | 生产**必须**配置来源白名单 |
 | `TIBBA_WEB__BASIC__SUPER_ADMINS` | 启动时授予 `su` 超管的账号列表（幂等） |
 | `TIBBA_WEB__BASIC__METRICS_TOKEN` | 可选 `/api/metrics` Bearer 采集令牌（未设置时生产环境仅允许管理员会话） |
+| `TIBBA_WEB__BASIC__TRUSTED_PROXIES` | 可选可信反向代理 CIDR 列表（逗号分隔，默认空）；部署在 LB / Ingress 后必须配置 |
 | `TIBBA_WEB__BASIC__LISTEN` | 监听地址，默认 `127.0.0.1:5000` |
 | `TIBBA_WEB__DATABASE__URI` | PostgreSQL 连接串 |
 | `TIBBA_WEB__REDIS__URI` | Redis 连接串 |

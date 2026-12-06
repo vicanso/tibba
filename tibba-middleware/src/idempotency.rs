@@ -38,14 +38,15 @@
 //!    记录 `status` + `Content-Type` + `body` 缓存 24h
 //! 5. Response body 上限 1MB，超出返回 503
 
-use crate::{Error, LOG_TARGET, fnv1a_64};
+use crate::{Error, LOG_TARGET, fnv1a_64, resolve_client_ip};
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{ConnectInfo, Request, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::time::Duration;
 use tibba_auth::Session;
 use tibba_cache::RedisCache;
@@ -235,7 +236,7 @@ fn extract_key(headers: &HeaderMap) -> Result<Option<String>> {
     Ok(Some(s.to_string()))
 }
 
-/// 取调用方作用域：Session user_id → CTX account → 显式凭据/Cookie 哈希指纹 → X-Forwarded-For/X-Real-Ip → anon。
+/// 取调用方作用域：Session user_id → CTX account → 显式凭据/Cookie 哈希指纹 → 客户端 IP → anon。
 fn extract_scope(req: &Request) -> String {
     if let Some(session) = req.extensions().get::<Session>()
         && session.is_login()
@@ -254,26 +255,14 @@ fn extract_scope(req: &Request) -> String {
             return format!("c:{:016x}", fnv1a_64(val.as_bytes()));
         }
     }
-    if let Some(ip) = client_ip_from_headers(req.headers()) {
-        return format!("ip:{:016x}", fnv1a_64(ip.as_bytes()));
+    let peer_ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|ConnectInfo(addr)| addr.ip());
+    if let Some(ip) = resolve_client_ip(peer_ip, req.headers()) {
+        return format!("ip:{:016x}", fnv1a_64(ip.to_string().as_bytes()));
     }
     "anon".to_string()
-}
-
-fn client_ip_from_headers(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("X-Forwarded-For")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .or_else(|| {
-            headers
-                .get("X-Real-Ip")
-                .and_then(|v| v.to_str().ok())
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-        })
 }
 
 /// 用缓存的 status + Content-Type + body 重建响应，并附 `X-Idempotency-Replay: 1` 提示头。
