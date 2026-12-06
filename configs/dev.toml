@@ -11,4 +11,4 @@ uri = "redis://127.0.0.1:6379"
 secret = "y0nEeTWOF0Ud8XNoTfYacGC6MrKgxIUnJV1kv0PBh83IeKmyHtuJ5uqGa7hcfBSu"
 
 [database]
-uri = "postgres://cyberapi:cyberapi@127.0.0.1:55432/tibba"
+uri = "postgres://tibba:tibba@127.0.0.1:5432/tibba"

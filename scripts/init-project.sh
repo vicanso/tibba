@@ -93,6 +93,8 @@ fi
 
 # 环境变量前缀用大写并把 - 换成 _（TIBBA_WEB__ 的同构形式）
 UPPER="$(printf '%s' "$NAME" | tr '[:lower:]-' '[:upper:]_')"
+# Rust 模块路径标识符用小写并把 - 换成 _（tibba:: 的同构形式）
+SNAKE="$(printf '%s' "$NAME" | tr '-' '_')"
 
 echo "源仓库:   $SRC_DIR"
 echo "目标:     $TARGET"
@@ -105,6 +107,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "  Cargo.toml:     name/default-run/keywords \"tibba\" → \"$NAME\""
     echo "  src/app_ctx.rs: .with_name(\"tibba\") → .with_name(\"$NAME\")"
     echo "  src/**/*.rs:    \"tibba: → \"$NAME:  （$(grep -rhoE '"tibba:[a-z:_]+"' "$SRC_DIR/src" | wc -l | tr -d ' ') 处 tracing target）"
+    echo "  src & tests:    tibba:: → ${SNAKE}::"
     echo "  src/*.rs:       TIBBA_WEB / TIBBA_THREADS → ${UPPER}_*"
     echo "  Dockerfile:     \\btibba\\b → $NAME"
     echo "  entrypoint.sh:  \\btibba\\b → $NAME"
@@ -138,6 +141,9 @@ perl -i -pe 's/\.with_name\("tibba"\)/.with_name("'"$NAME"'")/' src/app_ctx.rs
 
 # tracing target 前缀。只匹配 "tibba: 这一形式，故不会碰到 tibba-cache 等 crate 名
 find src -name '*.rs' -type f -exec perl -i -pe 's/"tibba:/"'"$NAME"':/g' {} +
+
+# 主应用库 crate 引用路径（不改 tibba_auth:: 等独立 crate）
+find src tests -name '*.rs' -type f -exec perl -i -pe 's/\btibba::/'"$SNAKE"'::/g' {} +
 
 # 配置环境变量前缀。TIBBA_WEB 后面紧跟 __ 时**不能**在尾部加 \b——`_` 是单词字符，
 # \b 不成立，会漏掉 TIBBA_WEB__BASIC__SECRET 这类。故只在头部加边界。

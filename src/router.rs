@@ -28,9 +28,14 @@ use tibba_model::ping_db;
 
 type Result<T> = std::result::Result<T, Error>;
 
-/// 组装完整 HTTP 路由树。
-pub fn new_router(ctx: &AppCtx) -> Result<Router> {
-    let basic_config = must_get_basic_config();
+/// 构造应用路由树所需的显式参数（供入口与集成测试复用，避免依赖全局配置单例）。
+pub struct RouterParams<'a> {
+    pub secret: &'a str,
+    pub prefix: Option<&'a str>,
+}
+
+/// 按显式参数组装完整 HTTP 路由树。
+pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<Router> {
     let pool = ctx.pool;
     let cache = ctx.cache;
     let state = ctx.state;
@@ -45,7 +50,7 @@ pub fn new_router(ctx: &AppCtx) -> Result<Router> {
     });
 
     let common_router = new_common_router(CommonRouterParams::new(state).with_readiness(readiness));
-    let user_router = new_user_router(UserRouterParams::new(&basic_config.secret, pool, cache));
+    let user_router = new_user_router(UserRouterParams::new(params.secret, pool, cache));
 
     // API 路由挂在可配置的 prefix 下（如 /api）
     let api_router = Router::new()
@@ -55,15 +60,24 @@ pub fn new_router(ctx: &AppCtx) -> Result<Router> {
         .nest("/users", user_router)
         .merge(common_router);
 
-    let app = if let Some(prefix) = &basic_config.prefix {
+    let app = if let Some(prefix) = params.prefix {
         Router::new().nest(prefix, api_router)
     } else {
         api_router
     };
 
     // dev/test 环境挂载 OpenAPI 文档与 Scalar API Reference；生产环境原样返回。
-    Ok(crate::openapi::mount_swagger(
-        app,
-        basic_config.prefix.as_deref(),
-    ))
+    Ok(crate::openapi::mount_swagger(app, params.prefix))
+}
+
+/// 使用已初始化的全局 `BasicConfig` 组装完整 HTTP 路由树。
+pub fn new_router(ctx: &AppCtx) -> Result<Router> {
+    let basic_config = must_get_basic_config();
+    new_router_with_params(
+        ctx,
+        RouterParams {
+            secret: &basic_config.secret,
+            prefix: basic_config.prefix.as_deref(),
+        },
+    )
 }

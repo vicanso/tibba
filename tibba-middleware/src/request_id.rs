@@ -51,6 +51,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use tibba_error::Error as BaseError;
 use tibba_util::uuid;
+use tracing::Instrument;
 
 /// 请求 ID header 名（小写，HTTP 标准建议）。
 pub const REQUEST_ID_HEADER: HeaderName = HeaderName::from_static("x-request-id");
@@ -83,7 +84,12 @@ pub async fn request_id(mut req: Request, next: Next) -> Response {
 
     req.extensions_mut().insert(RequestId(id.clone()));
 
-    let mut resp = next.run(req).await;
+    let span = tracing::info_span!(
+        target: crate::LOG_TARGET,
+        "request",
+        request_id = %id,
+    );
+    let mut resp = next.run(req).instrument(span).await;
     if let Ok(v) = HeaderValue::from_str(&id) {
         resp.headers_mut().insert(REQUEST_ID_HEADER, v);
     }

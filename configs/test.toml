@@ -1,0 +1,14 @@
+# basic config
+[basic]
+secret = "tibba-test-secret-0123456789abcdef0123456789"
+
+# redis config
+[redis]
+uri = "redis://127.0.0.1:6379"
+
+# session config
+[session]
+secret = "y0nEeTWOF0Ud8XNoTfYacGC6MrKgxIUnJV1kv0PBh83IeKmyHtuJ5uqGa7hcfBSu"
+
+[database]
+uri = "postgres://tibba:tibba@127.0.0.1:5432/tibba"

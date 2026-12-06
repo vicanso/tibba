@@ -28,29 +28,16 @@ HTTP 中间件栈（tibba_middleware::apply_middleware_stack）
 - PostgreSQL 14+
 - Redis 6+
 
-### 1. 数据库
+### 1. 启动依赖（PostgreSQL & Redis）
 
 ```bash
-docker run -d --restart=always \
-  -v $PWD/postgres:/var/lib/postgresql \
-  -e POSTGRES_PASSWORD=A123456 \
-  -p 5432:5432 \
-  --name=tibba-postgres \
-  postgres:18-alpine
-
-docker exec -it tibba-postgres psql -U postgres -c "CREATE USER vicanso WITH PASSWORD 'A123456';"
-docker exec -it tibba-postgres psql -U postgres -c "CREATE DATABASE cybertect OWNER vicanso;"
+make deps-up
 ```
 
+> 使用仓库根目录的 [docker-compose.yml](docker-compose.yml) 启动 `postgres:18-alpine`（5432）与 `redis:7-alpine`（6379），停止请用 `make deps-down`。
 > Schema 在应用启动时由 `sqlx::migrate!("./migrations")` 自动执行（见 [migrations/](migrations/)）。
 
-### 2. Redis
-
-```bash
-docker run -d --name tibba-redis -p 6379:6379 redis:7-alpine
-```
-
-### 3. 配置
+### 2. 配置
 
 编译期嵌入 `configs/default.toml` + `configs/{ENV}.toml`（见 [configs/](configs/)），可用环境变量覆盖，前缀 **`TIBBA_WEB__`**（密钥字段均支持同名 `*_FILE` 后缀从挂载文件读取，如 `TIBBA_WEB__BASIC__SECRET_FILE`）：
 
@@ -67,6 +54,7 @@ docker run -d --name tibba-redis -p 6379:6379 redis:7-alpine
 | `TIBBA_WEB__REDIS__URI` | Redis 连接串 |
 | `TIBBA_THREADS` | Tokio worker 线程数（默认 CPU 核数） |
 | `RUST_LOG` | 日志级别，如 `info,tibba:cache=debug` |
+| `LOG_FORMAT` | 日志格式覆盖：`json` 或 `pretty`（未设置时生产环境默认 `json`，dev/test 默认 `pretty`） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 可选 OTLP 追踪端点（需开启 `otel` feature） |
 
 开发配置见 [dev.toml](configs/dev.toml)。在 `RUST_ENV=dev` 模式下，应用启动时会自动读取仓库根目录被 Git 忽略的 `.env.local`（优先级低于显式导出的进程环境变量，由应用原生解析，URI 含 `&`/`$` 无需担心 shell 截断）：
@@ -75,7 +63,7 @@ docker run -d --name tibba-redis -p 6379:6379 redis:7-alpine
 cp .env.example .env.local
 ```
 
-### 4. 运行与检查
+### 3. 运行与检查
 
 ```bash
 # 使用 Makefile 启动（均使用 RUST_ENV=dev，自动加载 .env.local）

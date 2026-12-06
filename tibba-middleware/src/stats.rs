@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::{ClientIp, LOG_TARGET};
+use super::{ClientIp, LOG_TARGET, RequestId};
 use axum::extract::Request;
 use axum::extract::State;
 use axum::middleware::Next;
@@ -73,6 +73,11 @@ pub async fn stats(
     // Decode URI for logging (handles URL-encoded characters)
     let uri_str = req.uri().to_string();
     let uri: Cow<str> = decode(&uri_str).unwrap_or(Cow::from(&uri_str));
+    let request_id = req
+        .extensions()
+        .get::<RequestId>()
+        .map(|r| r.0.clone())
+        .unwrap_or_default();
 
     // Collect request information
     let method = req.method().clone();
@@ -113,6 +118,7 @@ pub async fn stats(
     // Log comprehensive request/response information
     info!(
         target: LOG_TARGET,
+        request_id = request_id.as_str(),
         device_id,                               // Device identification
         trace_id,                                // Request trace ID
         account = account_str,                   // Account ID

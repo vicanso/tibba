@@ -27,7 +27,16 @@ dev-full:
 run:
 	RUST_ENV=$${RUST_ENV:-dev} cargo run $(if $(features),--features $(features),)
 
-.PHONY: bump init lint fmt dev dev-full run mermaid release
+.PHONY: bump init lint fmt dev dev-full run mermaid release deps-up deps-down test
+
+deps-up:
+	docker compose up -d --wait
+
+deps-down:
+	docker compose down
+
+test:
+	cargo test --workspace --all-features
 
 mermaid:
 	cargo run --bin generate-mermaid

@@ -17,6 +17,32 @@ jobs:
     name: fmt / clippy / test
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: tibba
+          POSTGRES_PASSWORD: tibba
+          POSTGRES_DB: tibba
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U tibba -d tibba"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      DATABASE_URL: postgres://tibba:tibba@127.0.0.1:5432/tibba
+      TIBBA_TEST_REDIS_URI: redis://127.0.0.1:6379
     steps:
       - name: Checkout
         uses: actions/checkout@v4
