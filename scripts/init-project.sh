@@ -3,9 +3,7 @@
 #
 # 直接以主应用为模板复制整个仓库后改名，不存在依赖版本 pin 漂移——
 # 产物永远就是 CI 验证过的这份代码。
-# 派生出的项目保留 workspace 与全部 tibba-* path 依赖，可直接修改框架本身。
-#
-# 若你想要的是「只依赖已发布 crate 的独立项目」，见 docs/scaffold.md。
+# 派生出的项目保留 workspace 与全部 tibba-* path 依赖，可直接按业务修改源码。
 set -euo pipefail
 
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -183,6 +181,6 @@ cat <<EOF
   cargo run
 
 说明:
-  - 副本保留了 workspace 与全部 tibba-* path 依赖，可直接改框架源码。
-  - 若只想要依赖已发布 crate 的独立项目，见 docs/scaffold.md。
+  - 副本保留了 workspace 与全部 tibba-* path 依赖，可直接改框架与业务源码。
+  - 删除示例资源与更多结构说明见 docs/scaffold.md。
 EOF

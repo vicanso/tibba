@@ -18,9 +18,9 @@ Workspace 内共 **10 个** `tibba-*` crate，分为 **核心（Core, 7）** 与
 | `tibba-util` | 通用工具、日期时间、`validator` 校验器（`x_*`）、签名辅助与 HTTP 提取器 | `http`（默认开启） |
 | `tibba-config` | 多层配置加载与校验（支持 `*_FILE` 密钥文件展开） | |
 | `tibba-crypto` | Argon2id 密码哈希（支持全局 pepper）、HMAC 签名与 AES-256-GCM 对称加密 | |
-| `tibba-runtime` | `AppState`、请求上下文、启停钩子（`hook`）、优雅停机信号与 cron 调度 | `scheduler` |
-| `tibba-cache` | Redis 连接池与缓存、分布式锁、限流计数与进程内请求合并（singleflight） | |
-| `tibba-request` | 出站 HTTP 客户端（并发限制、熔断、重试、SSRF 防护、OTel 传播）与流式 SSE | `stream`、`otel` |
+| `tibba-runtime` | `AppState`、请求上下文、启停钩子（`hook`）、优雅停机信号与 cron 定时调度 | `scheduler`（主应用默认启用） |
+| `tibba-cache` | Redis 连接池、单层缓存（`RedisCache` / `get_or_set`）、分布式锁、滑动窗口限流与 singleflight | |
+| `tibba-request` | 出站 HTTP 客户端（并发限制、熔断、重试、SSRF 防护、OTel 传播、`AppSigner` 应用签名器）与流式 SSE | `stream`、`otel` |
 
 ## 标准 Standard（3 crates）
 
@@ -28,13 +28,13 @@ Workspace 内共 **10 个** `tibba-*` crate，分为 **核心（Core, 7）** 与
 
 | Crate | 职责 | 可选 feature |
 |-------|------|--------------|
-| `tibba-model` | Postgres 连接池（`sql`）、`sqlx` 错误语义映射、安全分页/排序/LIKE 辅助、状态枚举与可选异步任务队列（`job`） | `job` |
-| `tibba-auth` | Cookie + Redis 会话、角色/通配符权限守卫与批量撤销 | |
-| `tibba-middleware` | 统一 HTTP 中间件栈装配、`request_id`、CORS、CSRF、ETag、限流与幂等 | `otel` |
+| `tibba-model` | Postgres 连接池（`sql`）、`sqlx` 错误语义映射、安全分页/排序/LIKE 辅助、状态枚举与异步任务队列（`job`） | `job`（主应用默认启用） |
+| `tibba-auth` | `Principal`（User / App 双主体）、Cookie + Bearer 用户会话、角色/通配符权限守卫与批量撤销 | |
+| `tibba-middleware` | 中间件栈装配、`request_id`、`ClientIp`（显式 `trusted_proxies`）、`app_auth`、CORS、CSRF、ETag、主体限流与幂等 | `otel` |
 
 ## 主应用 Feature 映射
 
-根包 [Cargo.toml](../Cargo.toml) 默认 `default = []`，仅保留可选追踪能力：
+根包 [Cargo.toml](../Cargo.toml) 默认已为应用启用 `tibba-model/job` 与 `tibba-runtime/scheduler`；`default = []` 仅把分布式追踪留作可选 feature：
 
 | 根 Feature | 启用链路 |
 |------------|----------|

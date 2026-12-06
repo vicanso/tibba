@@ -7,17 +7,17 @@ Workspace 内聚为 **10 个 `tibba-*` crate**（7 个 Core + 3 个 Standard）�
 ## 架构速览
 
 ```text
-HTTP 中间件栈（tibba_middleware::apply_middleware_stack）
+HTTP 中间件栈（tibba_middleware::apply_middleware_stack + router 层）
   request_id → [otel_trace] → security_headers → cors → compression
   → timeout → body_limit → entry → stats → processing_limit
-  → session → validate_csrf → [http_cache]
+  → app_auth → session → validate_csrf → [http_cache] → redis_rate_limit
        ↓
   Router（src/router.rs → src/routers/*）
-  /healthz · /readyz · /users/* · /metrics · /csrf/token
+  /healthz · /readyz · /apps/* · /notes/* · /users/* · /metrics · /csrf/token
        ↓
   AppCtx（src/app_ctx.rs::init 显式初始化：state · pool · cache）
        ↓
-  sqlx（PgPool + ./migrations）· RedisCache · tibba-runtime 启停钩子
+  sqlx（PgPool + ./migrations）· RedisCache · tibba-model (job) · tibba-runtime (hook + scheduler)
 ```
 
 ## 快速开始
@@ -48,8 +48,12 @@ make deps-up
 | `TIBBA_WEB__BASIC__CORS_ALLOW_ORIGINS` | 生产**必须**配置来源白名单 |
 | `TIBBA_WEB__BASIC__SUPER_ADMINS` | 启动时授予 `su` 超管的账号列表（幂等） |
 | `TIBBA_WEB__BASIC__METRICS_TOKEN` | 可选 `/api/metrics` Bearer 采集令牌（未设置时生产环境仅允许管理员会话） |
-| `TIBBA_WEB__BASIC__TRUSTED_PROXIES` | 可选可信反向代理 CIDR 列表（逗号分隔，默认空）；部署在 LB / Ingress 后必须配置 |
+| `TIBBA_WEB__BASIC__TRUSTED_PROXIES` | 可选可信代理 CIDR 列表（逗号分隔，默认空）；部署在 LB / Ingress 后必须配置 |
 | `TIBBA_WEB__BASIC__LISTEN` | 监听地址，默认 `127.0.0.1:5000` |
+| `TIBBA_WEB__RATE_LIMIT__USER` | 已认证用户每分钟请求限额，默认 `600`（`0` 表示不限制） |
+| `TIBBA_WEB__RATE_LIMIT__APP` | 已认证应用每分钟请求限额，默认 `1200`（`0` 表示不限制） |
+| `TIBBA_WEB__RATE_LIMIT__ANONYMOUS` | 匿名请求每分钟请求限额（按客户端 IP），默认 `120`（`0` 表示不限制） |
+| `TIBBA_WEB__JOB__CONCURRENCY` | 后台任务队列并发 worker 数，默认 `4` |
 | `TIBBA_WEB__DATABASE__URI` | PostgreSQL 连接串 |
 | `TIBBA_WEB__REDIS__URI` | Redis 连接串 |
 | `TIBBA_THREADS` | Tokio worker 线程数（默认 CPU 核数） |
@@ -84,10 +88,19 @@ cargo test --workspace --all-features
 
 - 存活探针：`GET /api/healthz`
 - 就绪探针：`GET /api/readyz`（探测 DB / Redis）
-- 用户会话：`GET /api/users/login/challenge` · `POST /api/users/login` · `POST /api/users/register` · `GET /api/users/me` · `PATCH /api/users/refresh` · `PATCH /api/users/profile` · `PATCH /api/users/password` · `DELETE /api/users/logout`
+- 用户会话：`GET /api/users/login/challenge` · `POST /api/users/login`（支持 `transport: "cookie" | "bearer"`）· `POST /api/users/register` · `GET /api/users/me` · `PATCH /api/users/refresh` · `PATCH /api/users/profile` · `PATCH /api/users/password` · `DELETE /api/users/logout`
+- 应用凭证管理（仅用户主体）：`POST /api/apps` · `GET /api/apps` · `GET /api/apps/{app_id}` · `PATCH /api/apps/{app_id}` · `POST /api/apps/{app_id}/secret` · `DELETE /api/apps/{app_id}`
+- 示例业务资源 `Note`（支持 User 与 App 主体，演示幂等与事务性入队）：`GET /api/notes` · `GET /api/notes/{id}` · `POST /api/notes` · `PATCH /api/notes/{id}` · `DELETE /api/notes/{id}`
 - CSRF 令牌：`GET /api/csrf/token`
 - 接口文档：dev/test 下 `GET /swagger-ui`（Scalar API Reference）与 `GET /api-docs/openapi.json`
 - 指标输出：`GET /api/metrics`（dev/test 默认放行；生产需 `Authorization: Bearer <basic.metrics_token>` 或管理员会话）
+
+### 认证与主体
+
+请求主体（`Principal`）分为 **用户会话（User Session）** 与 **应用（App）** 两类：
+
+- **用户会话**：支持 **Cookie**（`HttpOnly` 签名 Cookie，写请求校验 Double-Submit CSRF）与 **Bearer**（请求头 `Authorization: Bearer <session_id>.<sig>`，不下发 `Set-Cookie`，免 CSRF）两种会话通道。
+- **应用签名**：内部系统调用使用 `tibba_request::AppSigner` 在 query 中附带 `app_id`、`app_ts`、`app_sign`（±60s 时间窗 HMAC-SHA256），服务端经 `app_auth` 验证签名与来源 IP 白名单并剥离三个认证参数后注入 `AppPrincipal`。
 
 ## 派生新项目
 
