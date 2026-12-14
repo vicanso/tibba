@@ -10,11 +10,12 @@
 ## 复制并初始化新项目
 
 ```bash
-./scripts/init-project.sh my-app ~/github            # 复制仓库并按新项目名替换
-./scripts/init-project.sh my-app ~/github --dry-run  # 预览替换内容
+./scripts/init-project.sh my-app ~/github              # 复制仓库并按新项目名替换（含 admin/）
+./scripts/init-project.sh my-app ~/github --no-admin   # 派生纯无头 REST 服务（移除 admin/ 与 embed-admin）
+./scripts/init-project.sh my-app ~/github --dry-run    # 预览替换内容
 ```
 
-脚本会复制整个仓库（排除 `target/`、`.git/`、`.env*`），替换主应用 crate 名、`AppState` 服务名、tracing target 前缀、`*_WEB__` 配置前缀以及 `Dockerfile` / `entrypoint.sh` 二进制名，同时保持 `tibba-*` crate path 依赖不变。
+脚本会复制整个仓库（排除 `target/`、`.git/`、`.env*`、`admin/node_modules/`、`admin/dist/` 产物），替换主应用 crate 名、`AppState` 服务名、tracing target 前缀、`*_WEB_` 配置前缀以及 `Dockerfile` / `entrypoint.sh` 二进制名，同时保持 `tibba-*` crate path 依赖不变。传入 `--no-admin` 时会一并清理 `admin/`、`embed-admin` 与对应构建步骤。
 
 ---
 
@@ -33,14 +34,15 @@
 | 模块 | 文件 | 职责 |
 |------|------|------|
 | `logger` | [logger.rs](../src/logger.rs) | 日志与 OTel 初始化（`LOG_FORMAT=json|pretty`，自动识别环境） |
-| `config` | [config.rs](../src/config.rs) | 加载内嵌 TOML 与 `*_WEB__` 环境变量，初始化 Basic / Session / RateLimit / Job 配置 |
+| `config` | [config.rs](../src/config.rs) | 加载内嵌 TOML 与 `*_WEB_` 环境变量，初始化 Basic / Session / RateLimit / Job 配置 |
 | `metrics` | [metrics.rs](../src/metrics.rs) | 安装 Prometheus recorder 并提供 `/metrics` 端点 |
 | `app_ctx` | [app_ctx.rs](../src/app_ctx.rs) | 显式初始化 `AppCtx`（`AppState`、`PgPool` + 自动迁移、`RedisCache`） |
 | `jobs` | [jobs.rs](../src/jobs.rs) | 注册异步任务处理器（如 `note_created`）与集群单例定时任务（软删清理、死信监控） |
 | `models` | [models/](../src/models/) | 应用级数据模型（`UserModel`、`AppModel`、`Note` 示例） |
 | `routers` | [routers/](../src/routers/) | 业务路由（`/healthz`、`/readyz`、`/admin/*`、`/users/*`、`/apps/*`、`/notes/*`） |
-| `openapi` | [openapi.rs](../src/openapi.rs) | 聚合路由 OpenAPI 文档并在 dev/test 下挂载 Scalar API Reference UI |
-| `router` | [router.rs](../src/router.rs) | 构建 readiness 探针、主体限流并组装完整 API 路由树 |
+| `openapi` | [openapi.rs](../src/openapi.rs) | 聚合路由 OpenAPI 文档并在 dev/test 下挂载 Scalar API Reference UI（`export-openapi` 同步导出供 `admin/` 生成类型） |
+| `admin_web` | [admin_web.rs](../src/admin_web.rs) | 启用 `embed-admin` 时将 `admin/dist/` 挂载到 `/admin` |
+| `router` | [router.rs](../src/router.rs) | 构建 readiness 探针、主体限流并组装完整 API 与运维台路由树 |
 
 生命周期与停机顺序：[src/main.rs](../src/main.rs) 在 DB/Redis 初始化与 `run_before_tasks()` 之后启动异步任务 worker 与 cron 调度器；收到停机信号后按「停止接收 HTTP → 排空在途请求 → 停止 scheduler → 停止 job worker 并等待在途任务 → `run_after_tasks()` → 关闭连接池」顺序退出。
 

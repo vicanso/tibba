@@ -52,10 +52,27 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: "admin/package-lock.json"
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: "ci-workspace"
+
+      - name: admin openapi contract, lint & build
+        run: |
+          cargo run --bin export-openapi -- admin/openapi.json
+          cd admin
+          npm ci --ignore-scripts
+          npm run gen:api
+          git diff --exit-code src/api/schema.d.ts
+          npm run lint
+          npm run build
 
       - name: cargo fmt --check
         run: cargo fmt --all -- --check

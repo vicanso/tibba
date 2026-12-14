@@ -3,11 +3,11 @@ bump:
 	./bump_version.sh $(v)
 
 # 派生新项目：复制本仓库并改名（详见 docs/scaffold.md）
-# make init name=my-app dest=~/github
+# make init name=my-app dest=~/github [flags=--no-admin]
 init:
-	@test -n "$(name)" || (echo "用法: make init name=my-app dest=~/github" && exit 1)
-	@test -n "$(dest)" || (echo "用法: make init name=my-app dest=~/github" && exit 1)
-	./scripts/init-project.sh $(name) $(dest)
+	@test -n "$(name)" || (echo "用法: make init name=my-app dest=~/github [flags=--no-admin]" && exit 1)
+	@test -n "$(dest)" || (echo "用法: make init name=my-app dest=~/github [flags=--no-admin]" && exit 1)
+	./scripts/init-project.sh $(name) $(dest) $(flags)
 
 lint:
 	cargo clippy --workspace --all-targets --all-features -- --deny=warnings
@@ -27,7 +27,7 @@ dev-full:
 run:
 	RUST_ENV=$${RUST_ENV:-dev} cargo run $(if $(features),--features $(features),)
 
-.PHONY: bump init lint fmt dev dev-full run mermaid release deps-up deps-down test
+.PHONY: bump init lint fmt dev dev-full run mermaid release deps-up deps-down test openapi openapi-types admin-build release-embed
 
 deps-up:
 	docker compose up -d --wait
@@ -44,3 +44,17 @@ mermaid:
 
 release:
 	cargo build --release
+
+# 导出 OpenAPI 规格供 admin 生成 TypeScript 类型契约
+openapi:
+	cargo run --bin export-openapi -- admin/openapi.json
+
+openapi-types: openapi
+	cd admin && npm run gen:api
+
+admin-build:
+	cd admin && npm run build
+
+# 构建内置运维台并内嵌进发布二进制（挂载于 /admin）
+release-embed: admin-build
+	cargo build --release --features embed-admin

@@ -18,21 +18,24 @@ usage() {
   <目标目录>   父目录；项目会创建在 <目标目录>/<项目名>，该路径必须不存在
 
 选项:
+  --no-admin   派生纯无头 REST 服务（移除 admin/、embed-admin 及相关构建步骤）
   --dry-run    只打印将要执行的替换，不写任何文件
   -h, --help   显示本帮助
 
 示例:
   ./scripts/init-project.sh my-app ~/github
+  ./scripts/init-project.sh my-app ~/github --no-admin
 
 改名范围（仅作用于副本）:
   Cargo.toml        name / default-run / keywords
   src/app_ctx.rs    AppState 的服务名
   src/**/*.rs       tracing target 前缀 "tibba:xxx" → "<项目名>:xxx"
-  src/config.rs     配置环境变量前缀 TIBBA_WEB__ → <项目名大写>_WEB__
+  src/config.rs     配置环境变量前缀 TIBBA_WEB_ → <项目名大写>_WEB_
   src/main.rs       TIBBA_THREADS 前缀
   Dockerfile        镜像内路径、二进制名、运行用户
   entrypoint.sh     默认二进制名
   README.md         环境变量前缀示例
+  admin/            包名、页面标题与侧栏品牌名（未传 --no-admin 时）
 
 不改动 tibba-* crate 名——它们是依赖，继续以 path 形式指向副本内的同名目录。
 EOF
@@ -41,6 +44,7 @@ EOF
 NAME=""
 DEST=""
 DRY_RUN=0
+NO_ADMIN=0
 
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -48,6 +52,7 @@ while [ $# -gt 0 ]; do
             usage
             exit 0
             ;;
+        --no-admin) NO_ADMIN=1 ;;
         --dry-run) DRY_RUN=1 ;;
         -*)
             echo "error: 未知选项 $1" >&2
@@ -89,7 +94,7 @@ if [ -e "$TARGET" ]; then
     exit 1
 fi
 
-# 环境变量前缀用大写并把 - 换成 _（TIBBA_WEB__ 的同构形式）
+# 环境变量前缀用大写并把 - 换成 _（TIBBA_WEB_ 的同构形式）
 UPPER="$(printf '%s' "$NAME" | tr '[:lower:]-' '[:upper:]_')"
 # Rust 模块路径标识符用小写并把 - 换成 _（tibba:: 的同构形式）
 SNAKE="$(printf '%s' "$NAME" | tr '-' '_')"
@@ -97,7 +102,7 @@ SNAKE="$(printf '%s' "$NAME" | tr '-' '_')"
 echo "源仓库:   $SRC_DIR"
 echo "目标:     $TARGET"
 echo "项目名:   $NAME"
-echo "env 前缀: ${UPPER}_WEB__（原 TIBBA_WEB__）"
+echo "env 前缀: ${UPPER}_WEB_（原 TIBBA_WEB_）"
 echo
 
 if [ "$DRY_RUN" -eq 1 ]; then
@@ -109,6 +114,12 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "  src/*.rs:       TIBBA_WEB / TIBBA_THREADS → ${UPPER}_*"
     echo "  Dockerfile:     \\btibba\\b → $NAME"
     echo "  entrypoint.sh:  \\btibba\\b → $NAME"
+    if [ "$NO_ADMIN" -eq 1 ]; then
+        echo "  [--no-admin]:   移除 admin/、src/admin_web.rs、src/bin/export-openapi.rs"
+        echo "  [--no-admin]:   清理 Cargo.toml / src/lib.rs / src/router.rs / Makefile / Dockerfile / ci.yml 中的 embed-admin 与前端构建"
+    else
+        echo "  admin/:         package.json / index.html / app-sidebar.tsx 品牌改名为 ${NAME}（排除 node_modules 与 dist 产物）"
+    fi
     echo
     echo "[dry-run] 未写入任何文件。"
     exit 0
@@ -117,7 +128,7 @@ fi
 mkdir -p "$TARGET"
 
 # 复制仓库：排除构建产物、VCS 元数据及本地密钥文件。用 tar 管道以保留权限（entrypoint.sh 的 +x）
-echo "复制仓库（排除 target/ .git/ .env*）..."
+echo "复制仓库（排除 target/ .git/ .env* admin/node_modules admin/dist 产物）..."
 tar -C "$SRC_DIR" \
     --exclude='./target' \
     --exclude='./.git' \
@@ -125,9 +136,17 @@ tar -C "$SRC_DIR" \
     --exclude='./.env.local' \
     --exclude='./.envrc' \
     --exclude='./.DS_Store' \
+    --exclude='./admin/node_modules' \
+    --exclude='./admin/openapi.json' \
+    --exclude='./admin/dist' \
     -cf - . | tar -C "$TARGET" -xf -
 
 cd "$TARGET"
+
+if [ "$NO_ADMIN" -eq 0 ]; then
+    mkdir -p admin/dist
+    cp "$SRC_DIR/admin/dist/README.md" admin/dist/README.md
+fi
 
 echo "改名..."
 
@@ -143,9 +162,9 @@ find src -name '*.rs' -type f -exec perl -i -pe 's/"tibba:/"'"$NAME"':/g' {} +
 # 主应用库 crate 引用路径（不改 tibba_auth:: 等独立 crate）
 find src tests -name '*.rs' -type f -exec perl -i -pe 's/\btibba::/'"$SNAKE"'::/g' {} +
 
-# 配置环境变量前缀。TIBBA_WEB 后面紧跟 __ 时**不能**在尾部加 \b——`_` 是单词字符，
-# \b 不成立，会漏掉 TIBBA_WEB__BASIC__SECRET 这类。故只在头部加边界。
-find . \( -name '*.rs' -o -name '*.md' -o -name '*.toml' -o -name '.env.example' \) -type f \
+# 配置环境变量前缀。TIBBA_WEB 后面紧跟 _ 时**不能**在尾部加 \b——`_` 是单词字符，
+# \b 不成立，会漏掉 TIBBA_WEB_BASIC_SECRET 这类。故只在头部加边界。
+find . \( -name '*.rs' -o -name '*.tsx' -o -name '*.md' -o -name '*.toml' -o -name '.env.example' \) -type f \
     -exec perl -i -pe 's/\bTIBBA_WEB/'"$UPPER"'_WEB/g' {} +
 
 # 运行时环境变量（仅主应用与 README 用到）
@@ -162,6 +181,67 @@ perl -i -pe 's/\btibba\b/'"$NAME"'/g' Dockerfile entrypoint.sh
 # 项目自己的 README 标题，避免新项目顶着 tibba 的名字
 perl -i -pe 's/^# tibba$/# '"$NAME"'/ if $. == 1' README.md
 
+if [ "$NO_ADMIN" -eq 0 ]; then
+    perl -i -pe 's/"name": "tibba-admin"/"name": "'"$NAME"'-admin"/' admin/package.json
+    perl -i -pe 's/<title>tibba 运维台<\/title>/<title>'"$NAME"' 运维台<\/title>/' admin/index.html
+    perl -i -pe 's/>tibba</>'"$NAME"'</' admin/src/components/app-sidebar.tsx
+else
+    echo "剥离 admin/ 与 embed-admin（--no-admin）..."
+    rm -rf admin src/admin_web.rs src/bin/export-openapi.rs
+    perl -i -pe '
+        s/full = \["otel", "embed-admin"\]/full = ["otel"]/;
+        $_ = "" if /embed-admin|rust-embed|admin\/dist/;
+    ' Cargo.toml
+    perl -i -ne 'print unless /^pub mod admin_web;$/' src/lib.rs
+    perl -0777 -i -pe 's/\s*let app = crate::openapi::mount_swagger\(app, params\.prefix\);\n\s*\/\/[^\n]*\n\s*crate::admin_web::mount_admin_web\(app, params\.prefix\)/\n    Ok(crate::openapi::mount_swagger(app, params.prefix))/' src/router.rs
+    perl -i -ne 'print unless m{^!?admin/}' .gitignore
+    perl -0777 -i -pe '
+        s/ \[flags=--no-admin\]//g;
+        s/ \$\(flags\)//g;
+        s/ openapi openapi-types admin-build release-embed//g;
+        s/\n# 导出 OpenAPI.*//s;
+    ' Makefile
+    printf '\n' >> Makefile
+    cat > Dockerfile <<EOF
+# syntax=docker/dockerfile:1
+# 多阶段：Rust 编译 → debian-slim 运行时
+
+FROM rust:1.98.1 AS builder
+ARG GIT_COMMIT_ID
+WORKDIR /$NAME
+
+RUN apt-get update \\
+    && apt-get install -y --no-install-recommends ca-certificates \\
+    && rm -rf /var/lib/apt/lists/*
+
+COPY . .
+
+RUN echo "\$GIT_COMMIT_ID" | cut -c1-7 > configs/commit_id.txt \\
+    && make release \\
+    && ls -lh target/release/$NAME \\
+    && (strip target/release/$NAME || true)
+
+FROM debian:bookworm-slim
+
+RUN apt-get update \\
+    && apt-get install -y --no-install-recommends ca-certificates \\
+    && rm -rf /var/lib/apt/lists/* \\
+    && useradd --system --uid 10001 --home-dir /home/$NAME --create-home $NAME
+
+COPY --from=builder /$NAME/target/release/$NAME /usr/local/bin/$NAME
+COPY --from=builder /$NAME/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh /usr/local/bin/$NAME
+
+USER $NAME
+ENTRYPOINT ["/entrypoint.sh"]
+CMD ["$NAME"]
+EOF
+    perl -0777 -i -pe '
+        s/\n      - name: Setup Node\.js\n.*?(?=\n      - name: Cache cargo)/\n/s;
+        s/\n      - name: admin openapi contract, lint & build\n.*?(?=\n      - name: cargo fmt --check)/\n/s;
+    ' .github/workflows/ci.yml
+fi
+
 echo
 echo "项目 '$NAME' 已创建于 '$TARGET'"
 cat <<EOF
@@ -174,9 +254,9 @@ cat <<EOF
   createdb <db>
 
   # 配置：至少覆盖密钥与连接串（详见 README.md）
-  export ${UPPER}_WEB__BASIC__SECRET='<不少于 32 字符的随机串>'
-  export ${UPPER}_WEB__DATABASE__URI='postgres://...'
-  export ${UPPER}_WEB__REDIS__URI='redis://...'
+  export ${UPPER}_WEB_BASIC_SECRET='<不少于 32 字符的随机串>'
+  export ${UPPER}_WEB_DATABASE_URI='postgres://...'
+  export ${UPPER}_WEB_REDIS_URI='redis://...'
 
   cargo run
 

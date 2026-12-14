@@ -14,7 +14,7 @@
 
 ## URI 参数
 
-`database.uri`（或环境变量 `TIBBA_WEB__DATABASE__URI`）支持以下连接池查询参数（时长使用 humantime 格式，如 `15s`、`60s`、`6h`）；建连前会剥离这些参数，其余 Postgres 参数（如 `sslmode`、`application_name` 等）原样透传给 `sqlx`：
+`database.uri`（或环境变量 `TIBBA_WEB_DATABASE_URI`）支持以下连接池查询参数（时长使用 humantime 格式，如 `15s`、`60s`、`6h`）；建连前会剥离这些参数，其余 Postgres 参数（如 `sslmode`、`application_name` 等）原样透传给 `sqlx`：
 
 | 参数 | 默认值 | 说明 |
 |------|--------|------|

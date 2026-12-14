@@ -26,6 +26,8 @@ use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
 use snafu::{OptionExt, ResultExt, Snafu};
 use sqlx::PgPool;
+use sqlx::types::Json as SqlxJson;
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, LazyLock};
@@ -65,11 +67,21 @@ pub type OnRegisterFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 /// 注册成功后的回调。参数为新用户 ID（i64）。
 pub type OnRegisterFn = Arc<dyn Fn(i64) -> OnRegisterFuture + Send + Sync>;
 
-/// 注册 handler 的 axum 状态，包含 DB pool 和可选的注册后回调。
+/// 注册 handler 的 axum 状态，包含 DB pool、超管账号名单和可选的注册后回调。
 #[derive(Clone)]
 struct RegisterState {
     pool: &'static PgPool,
+    super_admins: Arc<HashSet<String>>,
     on_register: Option<OnRegisterFn>,
+}
+
+/// 根据 `basic.super_admins` 计算新注册账号的初始角色（仅配置白名单内账号直接授予 `su`）。
+fn initial_roles_for_account(super_admins: &HashSet<String>, account: &str) -> Vec<String> {
+    if super_admins.contains(account) {
+        vec![ROLE_SUPER_ADMIN.to_string()]
+    } else {
+        Vec::new()
+    }
 }
 
 type Result<T, E = BaseError> = std::result::Result<T, E>;
@@ -541,7 +553,7 @@ struct RegisterResp {
 }
 
 /// 注册新用户接口。
-/// 注册不授予任何角色；超级管理员由配置 `basic.super_admins` 在启动时显式引导。
+/// 默认不授予任何角色；若账号在配置 `basic.super_admins` 中则直接授予 `su`（后加入配置的账号仍于启动时补授）。
 /// 注册成功后若配置了 `on_register` 回调，则异步触发；回调失败不影响注册结果。
 #[utoipa::path(
     post,
@@ -555,19 +567,25 @@ async fn register(
     JsonParams(params): JsonParams<RegisterParams>,
 ) -> JsonResult<RegisterResp> {
     let password_hash = hash_password_blocking(&params.password).await?;
+    let roles = initial_roles_for_account(&state.super_admins, &params.account);
     let mut tx = state.pool.begin().await.context(SqlxSnafu)?;
     let row: (i64,) = sqlx::query_as(
-        r#"INSERT INTO users (status, account, password)
-           VALUES ($1, $2, $3)
+        r#"INSERT INTO users (status, account, password, roles)
+           VALUES ($1, $2, $3, $4)
            RETURNING id"#,
     )
     .bind(Status::Enabled as i16)
     .bind(&params.account)
     .bind(&password_hash)
+    .bind(SqlxJson(&roles))
     .fetch_one(&mut *tx)
     .await
     .context(SqlxSnafu)?;
     tx.commit().await.context(SqlxSnafu)?;
+
+    if !roles.is_empty() {
+        warn!(target: LOG_TARGET, account = %params.account, "granted super admin role on registration");
+    }
 
     let id = u64::try_from(row.0).unwrap_or(0);
     if let Some(cb) = &state.on_register {
@@ -749,6 +767,8 @@ pub struct UserRouterParams {
     pool: &'static PgPool,
     /// Redis 缓存（存储登录防爆破计数与一次性登录挑战）
     cache: &'static RedisCache,
+    /// 超级管理员账号白名单（注册命中时直接授予 `su`）
+    super_admins: Vec<String>,
     /// 注册成功后的回调，可选。失败不影响注册流程。
     on_register: Option<OnRegisterFn>,
 }
@@ -765,8 +785,16 @@ impl UserRouterParams {
             secret: secret.into(),
             pool,
             cache,
+            super_admins: Vec::new(),
             on_register: None,
         }
+    }
+
+    /// 设置配置白名单内的超级管理员账号，支持链式调用。
+    #[must_use]
+    pub fn with_super_admins(mut self, super_admins: Vec<String>) -> Self {
+        self.super_admins = super_admins;
+        self
     }
 
     /// 设置注册成功后的异步回调，支持链式调用（供派生项目按需接入注册后逻辑）。
@@ -811,6 +839,7 @@ pub fn new_user_router(params: UserRouterParams) -> Router {
             post(register)
                 .with_state(RegisterState {
                     pool: params.pool,
+                    super_admins: Arc::new(params.super_admins.into_iter().collect()),
                     on_register: params.on_register,
                 })
                 .layer(from_fn_with_state((name, "register").into(), user_tracker))
@@ -915,5 +944,16 @@ mod tests {
                 .expect("wrong password check"),
             PasswordCheck::Mismatch
         ));
+    }
+
+    #[test]
+    fn initial_roles_grants_su_only_for_configured_super_admins() {
+        let super_admins: HashSet<String> = ["vicanso".to_string()].into_iter().collect();
+        assert_eq!(
+            initial_roles_for_account(&super_admins, "vicanso"),
+            vec![ROLE_SUPER_ADMIN.to_string()]
+        );
+        assert!(initial_roles_for_account(&super_admins, "Vicanso").is_empty());
+        assert!(initial_roles_for_account(&super_admins, "alice").is_empty());
     }
 }

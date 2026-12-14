@@ -81,6 +81,7 @@ async fn spawn_test_server(pool: PgPool) -> (String, TestApp, String) {
             secret: TEST_SECRET,
             prefix: Some("/api"),
             rate_limit: RateLimitConfig::default(),
+            super_admins: &[],
         },
     )
     .expect("build router");

@@ -26,8 +26,8 @@ const LOG_TARGET: &str = "tibba:app";
 
 /// 按 `basic.super_admins` 为已存在的账号授予超级管理员角色（幂等）。
 ///
-/// 超管的来源必须是运维显式声明的配置，而不是「谁先注册谁就是」。账号尚不存在
-/// 时仅告警：先注册，再重启即可生效。
+/// 超管的来源必须是运维显式声明的配置，而不是「谁先注册谁就是」。
+/// 启动前已配置的账号在注册当下也会自动授予 `su`；若是先注册后补充配置，则启动时告警并在重启后补授。
 async fn bootstrap_super_admins(
     pool: &'static sqlx::PgPool,
 ) -> Result<(), Box<dyn std::error::Error>> {

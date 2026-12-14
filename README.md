@@ -39,23 +39,23 @@ make deps-up
 
 ### 2. 配置
 
-编译期嵌入 `configs/default.toml` + `configs/{ENV}.toml`（见 [configs/](configs/)），可用环境变量覆盖，前缀 **`TIBBA_WEB__`**（密钥字段均支持同名 `*_FILE` 后缀从挂载文件读取，如 `TIBBA_WEB__BASIC__SECRET_FILE`）：
+编译期嵌入 `configs/default.toml` + `configs/{ENV}.toml`（见 [configs/](configs/)），可用环境变量覆盖，前缀 **`TIBBA_WEB_`**（严格两层配置：第一层段名仅允许小写字母/数字且不可含 `_`，由 `build.rs` 编译期校验，环境变量按前缀后首个 `_` 切分为 `<section>.<field>`；密钥字段均支持同名 `*_FILE` 后缀从挂载文件读取，如 `TIBBA_WEB_BASIC_SECRET_FILE`）：
 
 | 变量 | 说明 |
 |------|------|
-| `TIBBA_WEB__BASIC__SECRET` | 生产**必须**覆盖（≥32 字符） |
-| `TIBBA_WEB__BASIC__PASSWORD_PEPPER` | 可选密码哈希服务端 pepper（经 `tibba-crypto` 全局策略生效） |
-| `TIBBA_WEB__BASIC__CORS_ALLOW_ORIGINS` | 生产**必须**配置来源白名单 |
-| `TIBBA_WEB__BASIC__SUPER_ADMINS` | 启动时授予 `su` 超管的账号列表（幂等） |
-| `TIBBA_WEB__BASIC__METRICS_TOKEN` | 可选 `/api/metrics` Bearer 采集令牌（未设置时生产环境仅允许管理员会话） |
-| `TIBBA_WEB__BASIC__TRUSTED_PROXIES` | 可选可信代理 CIDR 列表（逗号分隔，默认空）；部署在 LB / Ingress 后必须配置 |
-| `TIBBA_WEB__BASIC__LISTEN` | 监听地址，默认 `127.0.0.1:5000` |
-| `TIBBA_WEB__RATE_LIMIT__USER` | 已认证用户每分钟请求限额，默认 `600`（`0` 表示不限制） |
-| `TIBBA_WEB__RATE_LIMIT__APP` | 已认证应用每分钟请求限额，默认 `1200`（`0` 表示不限制） |
-| `TIBBA_WEB__RATE_LIMIT__ANONYMOUS` | 匿名请求每分钟请求限额（按客户端 IP），默认 `120`（`0` 表示不限制） |
-| `TIBBA_WEB__JOB__CONCURRENCY` | 后台任务队列并发 worker 数，默认 `4` |
-| `TIBBA_WEB__DATABASE__URI` | PostgreSQL 连接串 |
-| `TIBBA_WEB__REDIS__URI` | Redis 连接串 |
+| `TIBBA_WEB_BASIC_SECRET` | 生产**必须**覆盖（≥32 字符） |
+| `TIBBA_WEB_BASIC_PASSWORD_PEPPER` | 可选密码哈希服务端 pepper（经 `tibba-crypto` 全局策略生效） |
+| `TIBBA_WEB_BASIC_CORS_ALLOW_ORIGINS` | 生产**必须**配置来源白名单 |
+| `TIBBA_WEB_BASIC_SUPER_ADMINS` | 启动时或该账号注册时授予 `su` 超管的账号列表（幂等） |
+| `TIBBA_WEB_BASIC_METRICS_TOKEN` | 可选 `/api/metrics` Bearer 采集令牌（未设置时生产环境仅允许管理员会话） |
+| `TIBBA_WEB_BASIC_TRUSTED_PROXIES` | 可选可信代理 CIDR 列表（逗号分隔，默认空）；部署在 LB / Ingress 后必须配置 |
+| `TIBBA_WEB_BASIC_LISTEN` | 监听地址，默认 `127.0.0.1:5000` |
+| `TIBBA_WEB_RATELIMIT_USER` | 已认证用户每分钟请求限额，默认 `600`（`0` 表示不限制） |
+| `TIBBA_WEB_RATELIMIT_APP` | 已认证应用每分钟请求限额，默认 `1200`（`0` 表示不限制） |
+| `TIBBA_WEB_RATELIMIT_ANONYMOUS` | 匿名请求每分钟请求限额（按客户端 IP），默认 `120`（`0` 表示不限制） |
+| `TIBBA_WEB_JOB_CONCURRENCY` | 后台任务队列并发 worker 数，默认 `4` |
+| `TIBBA_WEB_DATABASE_URI` | PostgreSQL 连接串 |
+| `TIBBA_WEB_REDIS_URI` | Redis 连接串 |
 | `TIBBA_THREADS` | Tokio worker 线程数（默认 CPU 核数） |
 | `RUST_LOG` | 日志级别，如 `info,tibba:cache=debug` |
 | `LOG_FORMAT` | 日志格式覆盖：`json` 或 `pretty`（未设置时生产环境默认 `json`，dev/test 默认 `pretty`） |
@@ -72,11 +72,17 @@ cp .env.example .env.local
 ```bash
 # 使用 Makefile 启动（均使用 RUST_ENV=dev，自动加载 .env.local）
 make dev
+# 启用内嵌运维台（需先执行一次 make admin-build，访问 http://127.0.0.1:5000/admin）
+RUST_ENV=dev cargo run --features embed-admin
 # 或直接 cargo run：
 make run
 
 # 手动运行（未设置 RUST_ENV 时默认按 production 运行，拒绝开发占位 secret、要求 CORS 白名单、不挂 OpenAPI UI）
 RUST_ENV=dev cargo run
+
+# 同步前端 OpenAPI 类型 & 构建运维台
+make openapi-types
+make admin-build
 
 # 质量检查
 make fmt
@@ -95,6 +101,7 @@ cargo test --workspace --all-features
 - CSRF 令牌：`GET /api/csrf/token`
 - 接口文档：dev/test 下 `GET /swagger-ui`（Scalar API Reference）与 `GET /api-docs/openapi.json`
 - 指标输出：`GET /api/metrics`（dev/test 默认放行；生产需 `Authorization: Bearer <basic.metrics_token>` 或管理员会话）
+- 底座运维台：启用 `embed-admin` feature 后挂载于 `GET /admin`（管理用户、应用凭证、任务死信与个人设置；不占用 `/`）
 
 ### 认证与主体
 
@@ -108,7 +115,8 @@ cargo test --workspace --all-features
 本仓库主应用（`src/`）即参考实现与脚手架模板，使用说明见 [scaffold.md](docs/scaffold.md)：
 
 ```bash
-make init name=my-app dest=~/github    # 复制仓库并改名
+make init name=my-app dest=~/github                    # 复制仓库并改名（保留运维台）
+make init name=my-app dest=~/github flags=--no-admin   # 派生纯无头 REST 服务（移除 admin/）
 ```
 
 ## Cargo Features
@@ -117,6 +125,7 @@ make init name=my-app dest=~/github    # 复制仓库并改名
 
 | Feature | 说明 |
 |---------|------|
+| `embed-admin` | 将 `admin/dist/` 内嵌进二进制并挂载到 `/admin` |
 | `otel` | OpenTelemetry 分布式追踪（入站 W3C 上下文传播与 OTLP 导出） |
 | `full` | 启用全部可选 feature |
 
@@ -128,9 +137,11 @@ Workspace 分为 **Core（7 crates）** 与 **Standard（3 crates）**，作为�
 
 ```bash
 docker build --build-arg GIT_COMMIT_ID=$(git rev-parse HEAD) -t tibba .
+# 构建纯 API 镜像（不构建/内嵌 admin 运维台）
+docker build --build-arg GIT_COMMIT_ID=$(git rev-parse HEAD) --build-arg EMBED_ADMIN=0 -t tibba .
 ```
 
-多阶段构建：Rust 编译（`make release`）→ `debian:bookworm-slim` 运行时。
+多阶段构建：Node 构建 `admin/`（`EMBED_ADMIN=1` 时）→ Rust 编译（`--features embed-admin`）→ `debian:bookworm-slim` 运行时。
 
 ## License
 

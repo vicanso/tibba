@@ -171,7 +171,7 @@ impl Cors {
         if self.is_open() {
             return Err(
                 "production CORS must set allow_origins (empty whitelist = reflect any Origin); \
-                 set basic.cors_allow_origins or TIBBA_WEB__BASIC__CORS_ALLOW_ORIGINS"
+                 set basic.cors_allow_origins or TIBBA_WEB_BASIC_CORS_ALLOW_ORIGINS"
                     .to_string(),
             );
         }

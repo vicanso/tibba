@@ -38,6 +38,7 @@ pub struct RouterParams<'a> {
     pub secret: &'a str,
     pub prefix: Option<&'a str>,
     pub rate_limit: RateLimitConfig,
+    pub super_admins: &'a [String],
 }
 
 /// 按显式参数组装完整 HTTP 路由树。
@@ -59,7 +60,10 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
     let admin_router = new_admin_router(AdminRouterParams::new(pool));
     let app_router = new_app_router(AppRouterParams::new(params.secret, pool, cache));
     let note_router = new_note_router(NoteRouterParams::new(pool, cache));
-    let user_router = new_user_router(UserRouterParams::new(params.secret, pool, cache));
+    let user_router = new_user_router(
+        UserRouterParams::new(params.secret, pool, cache)
+            .with_super_admins(params.super_admins.to_vec()),
+    );
     let api_rate_limit = RedisRateLimit::new(cache, "api", Duration::from_secs(60))
         .with_user_max(params.rate_limit.user)
         .with_app_max(params.rate_limit.app)
@@ -84,7 +88,9 @@ pub fn new_router_with_params(ctx: &AppCtx, params: RouterParams<'_>) -> Result<
     };
 
     // dev/test 环境挂载 OpenAPI 文档与 Scalar API Reference；生产环境原样返回。
-    Ok(crate::openapi::mount_swagger(app, params.prefix))
+    let app = crate::openapi::mount_swagger(app, params.prefix);
+    // 启用 embed-admin 时在 /admin 挂载运维台 SPA，并校验 API 前缀不与 /admin 冲突。
+    crate::admin_web::mount_admin_web(app, params.prefix)
 }
 
 /// 使用已初始化的全局 `BasicConfig` 组装完整 HTTP 路由树。
@@ -96,6 +102,7 @@ pub fn new_router(ctx: &AppCtx) -> Result<Router> {
             secret: &basic_config.secret,
             prefix: basic_config.prefix.as_deref(),
             rate_limit: must_get_rate_limit_config(),
+            super_admins: &basic_config.super_admins,
         },
     )
 }

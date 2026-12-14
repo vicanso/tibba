@@ -27,7 +27,7 @@ use tracing::info;
 use validator::{Validate, ValidationError};
 
 /// 脚手架自带的开发用示例 `basic.secret`（见 configs/default.toml）。
-/// 生产环境必须覆盖（`TIBBA_WEB__BASIC__SECRET`），否则启动校验失败。
+/// 生产环境必须覆盖（`TIBBA_WEB_BASIC_SECRET`），否则启动校验失败。
 const DEV_PLACEHOLDER_SECRET: &str = "tibba-dev-insecure-secret-do-not-use-in-production";
 
 /// 本模块所有日志事件的 tracing target。
@@ -123,13 +123,13 @@ pub struct BasicConfig {
     #[serde(default = "default_commit_id")]
     pub commit_id: String,
     /// 生产 CORS 来源白名单（生产环境必须非空）
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub cors_allow_origins: Vec<String>,
     /// 是否允许跨域携带凭证
     #[serde(default)]
     pub cors_allow_credentials: bool,
     /// 启动时授予超级管理员角色的账号列表（幂等）
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_string_list")]
     pub super_admins: Vec<String>,
     /// Prometheus `/metrics` 接口抓取密钥（`Authorization: Bearer <token>`）；生产推荐设置
     #[serde(default)]
@@ -230,7 +230,7 @@ fn new_rate_limit_config(config: &Config) -> Result<RateLimitConfig> {
     Ok(rate_limit)
 }
 
-/// 返回全局初始化的 `[rate_limit]` 配置；测试或配置加载前未初始化时返回 panic。
+/// 返回全局初始化的 `[ratelimit]` 配置；测试或配置加载前未初始化时返回 panic。
 pub fn must_get_rate_limit_config() -> RateLimitConfig {
     *RATE_LIMIT_CONFIG
         .get()
@@ -287,7 +287,7 @@ fn validate_trusted_proxies(proxies: &[String]) -> std::result::Result<(), Valid
 fn validate_basic_secret(secret: &str) -> Result<(), ValidationError> {
     if !is_development() && !is_test() && secret == DEV_PLACEHOLDER_SECRET {
         return Err(ValidationError::new(
-            "basic.secret must be overridden in production (set TIBBA_WEB__BASIC__SECRET)",
+            "basic.secret must be overridden in production (set TIBBA_WEB_BASIC_SECRET)",
         ));
     }
     Ok(())
@@ -361,8 +361,12 @@ fn load_config() -> Result<&'static Config> {
     if let Some(config) = CONFIGS.get() {
         return Ok(config);
     }
-    // default.toml 打底，{ENV}.toml 覆盖，dev 下加载 .env.local，真实环境变量 TIBBA_WEB__ 优先级最高
-    let mut builder = Config::builder().with_env_prefix("TIBBA_WEB");
+    // default.toml 打底，{ENV}.toml 覆盖，dev 下加载 .env.local，真实环境变量 TIBBA_WEB_ 优先级最高
+    // 两层配置约定：第一层段名纯小写无 `_`（由 build.rs 校验），按首个 `_` 切分为 `<section>.<field>`
+    let mut builder = Config::builder()
+        .with_env_prefix("TIBBA_WEB")
+        .with_env_separator("_")
+        .with_env_max_splits(1);
     if is_development() {
         if std::path::Path::new(".env.local").exists() {
             info!(target: LOG_TARGET, "load dotenv from .env.local");
@@ -416,10 +420,10 @@ pub fn init_config() -> Result<()> {
         .set(session_config)
         .map_err(|_| config_error("session config init failed"))?;
 
-    let rate_limit_config = new_rate_limit_config(&app_config.sub_config("rate_limit"))?;
+    let rate_limit_config = new_rate_limit_config(&app_config.sub_config("ratelimit"))?;
     RATE_LIMIT_CONFIG
         .set(rate_limit_config)
-        .map_err(|_| config_error("rate_limit config init failed"))?;
+        .map_err(|_| config_error("ratelimit config init failed"))?;
 
     let job_config = new_job_config(&app_config.sub_config("job"))?;
     JOB_CONFIG
@@ -514,5 +518,229 @@ trusted_proxies = "10.0.0.0/24, 172.16.0.1"
             .expect("config");
         let parsed = new_basic_config(&cfg.sub_config("basic")).expect("deserialize");
         assert_eq!(parsed.trusted_proxies, vec!["10.0.0.0/24", "172.16.0.1"]);
+    }
+
+    #[derive(Debug)]
+    struct CollectFieldsStop;
+
+    impl fmt::Display for CollectFieldsStop {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("collect fields stop")
+        }
+    }
+
+    impl std::error::Error for CollectFieldsStop {}
+
+    impl serde::de::Error for CollectFieldsStop {
+        fn custom<T: fmt::Display>(_msg: T) -> Self {
+            Self
+        }
+    }
+
+    struct FieldCollector {
+        fields: &'static [&'static str],
+    }
+
+    impl<'de> serde::Deserializer<'de> for &mut FieldCollector {
+        type Error = CollectFieldsStop;
+
+        fn deserialize_any<V>(self, _visitor: V) -> std::result::Result<V::Value, Self::Error>
+        where
+            V: serde::de::Visitor<'de>,
+        {
+            Err(CollectFieldsStop)
+        }
+
+        fn deserialize_struct<V>(
+            self,
+            _name: &'static str,
+            fields: &'static [&'static str],
+            _visitor: V,
+        ) -> std::result::Result<V::Value, Self::Error>
+        where
+            V: serde::de::Visitor<'de>,
+        {
+            self.fields = fields;
+            Err(CollectFieldsStop)
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map enum identifier ignored_any
+        }
+    }
+
+    fn collect_struct_fields<'de, T: serde::Deserialize<'de>>() -> &'static [&'static str] {
+        let mut collector = FieldCollector { fields: &[] };
+        let _ = T::deserialize(&mut collector);
+        assert!(
+            !collector.fields.is_empty(),
+            "expected non-empty struct fields"
+        );
+        collector.fields
+    }
+
+    #[test]
+    fn config_schema_enforces_two_level_single_underscore_rules() {
+        let sections = ["basic", "session", "ratelimit", "job", "database", "redis"];
+        for section in sections {
+            assert!(
+                !section.is_empty()
+                    && section
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()),
+                "section `{section}` must be non-empty [a-z0-9] without `_`"
+            );
+        }
+
+        for (section, fields) in [
+            ("basic", collect_struct_fields::<BasicConfig>()),
+            ("session", collect_struct_fields::<SessionConfig>()),
+            ("ratelimit", collect_struct_fields::<RateLimitConfig>()),
+            ("job", collect_struct_fields::<JobConfig>()),
+        ] {
+            for field in fields {
+                assert!(
+                    !field.is_empty()
+                        && !field.ends_with("_file")
+                        && field
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                    "field `{section}.{field}` must match [a-z0-9_] and must not end with `_file`"
+                );
+            }
+        }
+
+        let dev_cfg = Config::builder()
+            .add_toml(embedded_config("default.toml").expect("default.toml"))
+            .add_toml(embedded_config("dev.toml").expect("dev.toml"))
+            .build()
+            .expect("build dev config");
+        dev_cfg
+            .sub_config("basic")
+            .try_deserialize::<BasicConfig>()
+            .expect("deserialize dev basic");
+        new_session_config(&dev_cfg.sub_config("session")).expect("dev session");
+        new_rate_limit_config(&dev_cfg.sub_config("ratelimit")).expect("dev ratelimit");
+        new_job_config(&dev_cfg.sub_config("job")).expect("dev job");
+
+        let test_cfg = Config::builder()
+            .add_toml(embedded_config("default.toml").expect("default.toml"))
+            .add_toml(embedded_config("test.toml").expect("test.toml"))
+            .build()
+            .expect("build test config");
+        new_basic_config(&test_cfg.sub_config("basic")).expect("test basic");
+        new_session_config(&test_cfg.sub_config("session")).expect("test session");
+        new_rate_limit_config(&test_cfg.sub_config("ratelimit")).expect("test ratelimit");
+        new_job_config(&test_cfg.sub_config("job")).expect("test job");
+    }
+
+    struct TempDir(std::path::PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = std::path::Path;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn temp_dir(tag: &str) -> TempDir {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("tibba-app-cfg-{tag}-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        TempDir(dir)
+    }
+
+    #[test]
+    fn single_underscore_env_overrides_all_sections_and_snake_case_fields() {
+        let dir = temp_dir("single-underscore");
+        let session_secret_path = dir.join("session_secret");
+        let session_secret_val = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        std::fs::write(&session_secret_path, format!("{session_secret_val}\n"))
+            .expect("write session secret");
+
+        let env_path = dir.join(".env.test");
+        let env_content = format!(
+            "\
+TIBBA_TEST_CFG_BASIC_SECRET=override-secret-0123456789abcdef0123456789
+TIBBA_TEST_CFG_BASIC_PASSWORD_PEPPER=override-pepper-value
+TIBBA_TEST_CFG_BASIC_CORS_ALLOW_ORIGINS=\"https://a.example.com, https://b.example.com\"
+TIBBA_TEST_CFG_BASIC_CORS_ALLOW_CREDENTIALS=true
+TIBBA_TEST_CFG_BASIC_SUPER_ADMINS=\"alice, bob\"
+TIBBA_TEST_CFG_BASIC_METRICS_TOKEN=override-metrics-token
+TIBBA_TEST_CFG_BASIC_TRUSTED_PROXIES=\"10.0.0.0/24, 172.16.0.1\"
+TIBBA_TEST_CFG_BASIC_PROCESSING_LIMIT=250
+TIBBA_TEST_CFG_SESSION_SECRET_FILE={}
+TIBBA_TEST_CFG_SESSION_MAX_RENEWAL=12
+TIBBA_TEST_CFG_RATELIMIT_USER=100
+TIBBA_TEST_CFG_RATELIMIT_APP=200
+TIBBA_TEST_CFG_RATELIMIT_ANONYMOUS=50
+TIBBA_TEST_CFG_JOB_CONCURRENCY=16
+TIBBA_TEST_CFG_DATABASE_URI=postgres://override:pass@127.0.0.1:5432/appdb
+TIBBA_TEST_CFG_REDIS_URI=redis://127.0.0.1:6380/1
+",
+            session_secret_path.display()
+        );
+        std::fs::write(&env_path, env_content).expect("write env file");
+
+        let cfg = Config::builder()
+            .add_toml(embedded_config("default.toml").expect("default.toml"))
+            .add_toml(embedded_config("test.toml").expect("test.toml"))
+            .add_optional_dotenv_file(&env_path)
+            .with_env_prefix("TIBBA_TEST_CFG")
+            .with_env_separator("_")
+            .with_env_max_splits(1)
+            .build()
+            .expect("build config");
+
+        let basic = new_basic_config(&cfg.sub_config("basic")).expect("basic");
+        assert_eq!(basic.secret, "override-secret-0123456789abcdef0123456789");
+        assert_eq!(
+            basic.password_pepper.as_deref(),
+            Some("override-pepper-value")
+        );
+        assert_eq!(
+            basic.cors_allow_origins,
+            vec!["https://a.example.com", "https://b.example.com"]
+        );
+        assert!(basic.cors_allow_credentials);
+        assert_eq!(basic.super_admins, vec!["alice", "bob"]);
+        assert_eq!(
+            basic.metrics_token.as_deref(),
+            Some("override-metrics-token")
+        );
+        assert_eq!(basic.trusted_proxies, vec!["10.0.0.0/24", "172.16.0.1"]);
+        assert_eq!(basic.processing_limit, 250);
+
+        let session = new_session_config(&cfg.sub_config("session")).expect("session");
+        assert_eq!(session.secret, session_secret_val);
+        assert_eq!(session.max_renewal, 12);
+
+        let rate_limit = new_rate_limit_config(&cfg.sub_config("ratelimit")).expect("ratelimit");
+        assert_eq!(rate_limit.user, 100);
+        assert_eq!(rate_limit.app, 200);
+        assert_eq!(rate_limit.anonymous, 50);
+
+        let job = new_job_config(&cfg.sub_config("job")).expect("job");
+        assert_eq!(job.concurrency, 16);
+
+        assert_eq!(
+            cfg.sub_config("database").get_string("uri").unwrap(),
+            "postgres://override:pass@127.0.0.1:5432/appdb"
+        );
+        assert_eq!(
+            cfg.sub_config("redis").get_string("uri").unwrap(),
+            "redis://127.0.0.1:6380/1"
+        );
     }
 }

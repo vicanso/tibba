@@ -27,3 +27,7 @@ Secrets*.toml
 tmp.png
 Cargo.lock
 .claude
+admin/node_modules/
+admin/dist/*
+!admin/dist/README.md
+admin/openapi.json

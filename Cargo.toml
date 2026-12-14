@@ -16,6 +16,8 @@ workspace = true
 # 最小 REST HTTP 脚手架默认不启用重依赖扩展；可选能力按需开启
 [features]
 default = []
+# 编译期嵌入 admin/dist 前端运维台静态资源（挂载于 /admin）
+embed-admin = ["dep:rust-embed"]
 # OpenTelemetry 分布式追踪（入站/出站 W3C 上下文与 OTLP 导出）
 otel = [
     "dep:opentelemetry",
@@ -25,7 +27,7 @@ otel = [
     "tibba-middleware/otel",
 ]
 # 全部可选能力
-full = ["otel"]
+full = ["otel", "embed-admin"]
 
 [dependencies]
 axum = { workspace = true, features = ["default"] }
@@ -38,6 +40,7 @@ opentelemetry = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 regex = { workspace = true }
+rust-embed = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 snafu = { workspace = true }
@@ -65,6 +68,9 @@ getrandom = { workspace = true }
 utoipa = { workspace = true }
 validator = { workspace = true }
 zeroize = { workspace = true }
+
+[build-dependencies]
+toml = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
@@ -161,6 +167,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
     "json",
     "form",
 ] }
+rust-embed = { version = "8.14.0", features = ["include-exclude", "mime-guess"] }
 scopeguard = "1.2.0"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

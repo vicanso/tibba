@@ -190,6 +190,7 @@ impl From<User> for AdminUserInfo {
 }
 
 #[derive(Debug, Deserialize, Validate, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct AdminUserListQuery {
     #[serde(default = "default_page")]
     #[validate(range(min = 1))]
@@ -267,6 +268,7 @@ impl From<DeadJob> for DeadJobInfo {
 }
 
 #[derive(Debug, Deserialize, Validate, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct DeadJobListQuery {
     #[serde(default = "default_page")]
     #[validate(range(min = 1))]

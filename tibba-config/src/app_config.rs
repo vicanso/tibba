@@ -17,7 +17,7 @@ use super::{
     EmptySecretFileSnafu, Error, InvalidByteSizeSnafu, ParseSizeSnafu, ReadSnafu, SecretFileSnafu,
     SecretFileTooLargeSnafu,
 };
-use config::{Config as RawConfig, Environment, File, FileFormat, Map};
+use config::{Config as RawConfig, Environment, File, FileFormat, Map, Source, Value, ValueKind};
 use parse_size::parse_size;
 use serde::Deserialize;
 use snafu::{ResultExt, ensure};
@@ -374,6 +374,8 @@ pub struct ConfigBuilder {
     env_prefix: Option<String>,
     /// 环境变量层级分隔符，`None` 时取 [`ENV_SEPARATOR`]。
     env_separator: Option<String>,
+    /// 环境变量切分层级上限，`None` 时按全部分隔符切分。
+    env_max_splits: Option<usize>,
 }
 
 /// 同 [`Config`] 的 `Debug`，且泄漏面更大：`sources` 存的是**原始 TOML 全文**，
@@ -389,6 +391,7 @@ impl std::fmt::Debug for ConfigBuilder {
             .field("dotenv_files", &self.dotenv_files)
             .field("env_prefix", &self.env_prefix)
             .field("env_separator", &self.env_separator)
+            .field("env_max_splits", &self.env_max_splits)
             .finish()
     }
 }
@@ -453,6 +456,17 @@ impl ConfigBuilder {
         self
     }
 
+    /// 限制环境变量剥离前缀后按分隔符切分的次数上限。
+    ///
+    /// 适用于严格两层配置（第一层段名不含分隔符、第二层字段允许保留分隔符）：
+    /// 例如配合 `with_env_prefix("TIBBA_WEB").with_env_separator("_").with_env_max_splits(1)`，
+    /// `TIBBA_WEB_BASIC_PASSWORD_PEPPER` 会映射为 `basic.password_pepper`。
+    #[must_use]
+    pub fn with_env_max_splits(mut self, max_splits: usize) -> Self {
+        self.env_max_splits = Some(max_splits);
+        self
+    }
+
     /// 构建配置。
     pub fn build(self) -> Result<Config> {
         self.build_with_env(None)
@@ -490,19 +504,100 @@ impl ConfigBuilder {
             }
             let source = expand_secret_files(raw, &prefix, separator)?;
 
-            let env = Environment::with_prefix(&prefix)
-                .prefix_separator(separator)
-                .separator(separator)
-                // 空值视为未设置：`export XXX=` 不应把 TOML 里的值抹成空串
-                .ignore_empty(true)
-                .source(Some(source));
-            builder = builder.add_source(env);
+            if let Some(max_splits) = self.env_max_splits {
+                let split_source = SplitEnvSource {
+                    prefix_pattern: format!("{prefix}{separator}"),
+                    separator: separator.to_string(),
+                    max_splits,
+                    source,
+                };
+                builder = builder.add_source(split_source);
+            } else {
+                let env = Environment::with_prefix(&prefix)
+                    .prefix_separator(separator)
+                    .separator(separator)
+                    // 空值视为未设置：`export XXX=` 不应把 TOML 里的值抹成空串
+                    .ignore_empty(true)
+                    .source(Some(source));
+                builder = builder.add_source(env);
+            }
         }
 
         Ok(Config {
             prefix: String::new(),
             settings: Arc::new(builder.build().context(BuildSnafu)?),
         })
+    }
+}
+
+/// 限制切分次数的环境变量配置源：仅切分前 `max_splits` 个分隔符，其余保留在键名中。
+#[derive(Clone)]
+struct SplitEnvSource {
+    prefix_pattern: String,
+    separator: String,
+    max_splits: usize,
+    source: Map<String, String>,
+}
+
+/// 脱敏 `Debug`：绝不打印 `source` 中的环境变量值（可能含密钥或连接串）。
+impl std::fmt::Debug for SplitEnvSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SplitEnvSource")
+            .field("prefix_pattern", &self.prefix_pattern)
+            .field("separator", &self.separator)
+            .field("max_splits", &self.max_splits)
+            .field("source", &format_args!("<{} redacted>", self.source.len()))
+            .finish()
+    }
+}
+
+impl Source for SplitEnvSource {
+    fn clone_into_box(&self) -> Box<dyn Source + Send + Sync> {
+        Box::new(self.clone())
+    }
+
+    fn collect(&self) -> std::result::Result<Map<String, Value>, config::ConfigError> {
+        let mut m = Map::new();
+        let uri: String = "the environment".into();
+        let prefix_len = self.prefix_pattern.len();
+        let separator_lower = self.separator.to_lowercase();
+
+        for (raw_key, value) in &self.source {
+            if value.is_empty() {
+                continue;
+            }
+            let Some(head) = raw_key.get(..prefix_len) else {
+                continue;
+            };
+            if !head.eq_ignore_ascii_case(&self.prefix_pattern) {
+                continue;
+            }
+            let Some(rest) = raw_key.get(prefix_len..) else {
+                continue;
+            };
+            if rest.is_empty() {
+                continue;
+            }
+            let rest_lower = rest.to_lowercase();
+            let key = if self.max_splits == 0 || separator_lower.is_empty() {
+                rest_lower
+            } else {
+                let parts: Vec<&str> = rest_lower
+                    .splitn(self.max_splits + 1, &separator_lower)
+                    .collect();
+                if parts.iter().any(|part| part.is_empty()) {
+                    continue;
+                }
+                parts.join(".")
+            };
+
+            m.insert(
+                key,
+                Value::new(Some(&uri), ValueKind::String(value.clone())),
+            );
+        }
+
+        Ok(m)
     }
 }
 
@@ -1261,7 +1356,7 @@ mod tests {
         let dotenv_path = dir.join(".env.local");
         let uri = "postgres://user:p$ss#1@ep-example.neon.tech/neondb?sslmode=require&channel_binding=require";
         let content = format!(
-            "# comment\n\nTIBBA_WEB__DATABASE__URI={uri}\nexport TIBBA_WEB__REDIS__URI='rediss://:r$s#2@redis.example.com:6379' # inline note\nTIBBA_WEB__BASIC__SECRET=\"quoted\\nsecret\\\\x\"\n"
+            "# comment\n\nMYAPP__DATABASE__URI={uri}\nexport MYAPP__REDIS__URI='rediss://:r$s#2@redis.example.com:6379' # inline note\nMYAPP__BASIC__SECRET=\"quoted\\nsecret\\\\x\"\n"
         );
         std::fs::write(&dotenv_path, content).expect("write .env.local");
 
@@ -1277,7 +1372,7 @@ mod tests {
                 "#,
             )
             .add_optional_dotenv_file(&dotenv_path)
-            .with_env_prefix("TIBBA_WEB")
+            .with_env_prefix("MYAPP")
             .build_with_env(Some(Map::new()))
             .expect("build config with dotenv");
 
@@ -1328,5 +1423,86 @@ mod tests {
             .expect_err("invalid line must fail");
         assert!(matches!(err, Error::InvalidDotenvLine { line: 2, .. }));
         assert!(!err.to_string().contains("SECRET_TOKEN_XYZ"));
+    }
+
+    #[test]
+    fn single_underscore_two_level_env_and_secret_file_override() {
+        let dir = temp_dir("single-underscore");
+        let secret_path = write_secret(&dir, "secret", "from-secret-file\n");
+        let pepper_path = write_secret(&dir, "pepper", "pepper-from-file\n");
+
+        let toml = r#"
+            [basic]
+            secret = "from-toml"
+            password_pepper = "from-toml"
+            metrics_token = "from-toml"
+
+            [ratelimit]
+            user = 600
+        "#;
+
+        let builder = Config::builder()
+            .add_toml(toml)
+            .with_env_prefix("MYAPP")
+            .with_env_separator("_")
+            .with_env_max_splits(1);
+        let builder_dbg = format!("{builder:?}");
+        assert!(
+            builder_dbg.contains("env_max_splits: Some(1)"),
+            "{builder_dbg}"
+        );
+
+        let split_source = SplitEnvSource {
+            prefix_pattern: "MYAPP_".to_string(),
+            separator: "_".to_string(),
+            max_splits: 1,
+            source: env_map(&[("MYAPP_BASIC_SECRET", "super-secret-value")]),
+        };
+        let source_dbg = format!("{split_source:?}");
+        assert!(!source_dbg.contains("super-secret-value"), "{source_dbg}");
+
+        let config = builder
+            .build_with_env(Some(env_map(&[
+                ("MYAPP_BASIC_PASSWORD_PEPPER", "pepper-from-env"),
+                ("MYAPP_RATELIMIT_USER", "999"),
+                ("MYAPP_BASIC_SECRET_FILE", &secret_path),
+                ("myapp_basic_metrics_token", "token-lower"),
+                ("MYAPP_RATELIMIT_EMPTY", ""),
+                ("OTHER_BASIC_SECRET", "ignored"),
+                // 误写双下划线：剥离 MYAPP_ 后首段为空，必须被忽略而不覆盖 basic.secret
+                ("MYAPP__BASIC__SECRET", "should-be-ignored"),
+            ])))
+            .expect("build config with max_splits=1");
+
+        assert_eq!(
+            config.get_string("basic.secret").unwrap(),
+            "from-secret-file"
+        );
+        assert_eq!(
+            config.get_string("basic.password_pepper").unwrap(),
+            "pepper-from-env"
+        );
+        assert_eq!(
+            config.get_string("basic.metrics_token").unwrap(),
+            "token-lower"
+        );
+        assert_eq!(config.get_int("ratelimit.user").unwrap(), 999);
+        assert!(config.get_string("ratelimit.empty").is_err());
+
+        // 字段名含下划线时也支持 *_FILE 展开
+        let config2 = Config::builder()
+            .add_toml(toml)
+            .with_env_prefix("MYAPP")
+            .with_env_separator("_")
+            .with_env_max_splits(1)
+            .build_with_env(Some(env_map(&[(
+                "MYAPP_BASIC_PASSWORD_PEPPER_FILE",
+                &pepper_path,
+            )])))
+            .expect("build config with snake_case *_FILE");
+        assert_eq!(
+            config2.get_string("basic.password_pepper").unwrap(),
+            "pepper-from-file"
+        );
     }
 }

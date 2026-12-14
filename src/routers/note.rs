@@ -118,6 +118,7 @@ fn default_limit() -> u64 {
 }
 
 #[derive(Debug, Deserialize, Validate, IntoParams)]
+#[into_params(parameter_in = Query)]
 pub struct NoteListQuery {
     #[serde(default = "default_page")]
     #[validate(range(min = 1))]

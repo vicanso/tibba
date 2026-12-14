@@ -77,6 +77,7 @@ async fn spawn_server(
             secret: TEST_SECRET,
             prefix: Some("/api"),
             rate_limit,
+            super_admins: &[],
         },
     )
     .expect("build router");

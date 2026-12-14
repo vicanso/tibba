@@ -27,7 +27,7 @@ pub const TEST_SECRET: &str = "tibba-test-secret-0123456789abcdef0123456789";
 
 pub fn redis_uri() -> String {
     std::env::var("TIBBA_TEST_REDIS_URI")
-        .or_else(|_| std::env::var("TIBBA_WEB__REDIS__URI"))
+        .or_else(|_| std::env::var("TIBBA_WEB_REDIS_URI"))
         .unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string())
 }
 
@@ -112,6 +112,7 @@ impl TestApp {
                 secret: TEST_SECRET,
                 prefix: Some("/api"),
                 rate_limit,
+                super_admins: &[],
             },
         )
         .expect("build test router");
